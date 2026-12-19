@@ -1,103 +1,147 @@
 using DiscordGeminiAdmin.Presentation.Discord.Components;
+using NetCord;
 using NetCord.Rest;
 using NetCord.Services.ApplicationCommands;
 
 namespace DiscordGeminiAdmin.Presentation.Discord.Commands;
 
+/// <summary>
+/// Интерактивный справочник команд бота с переключением вкладок, доступный всем участникам сервера.
+/// </summary>
 public sealed class HelpCommands : ApplicationCommandModule<ApplicationCommandContext>
 {
-    [SlashCommand("help", "Список всех команд бота для настройки сервера, голосовых комнат и модерации")]
-    public async Task<InteractionMessageProperties> HelpAsync()
+    [SlashCommand("help", "Интерактивный справочник всех команд: музыка, ИИ, RAG, сервер и модерация")]
+    public InteractionMessageProperties HelpAsync(
+        [SlashCommandParameter(Name = "section", Description = "Раздел: overview, music, ai, setup, mod")] string section = "overview")
     {
-        if (Context.Guild is null)
-            return EmbedTheme.ErrorCard("Команда доступна только на сервере.");
-
-        if (!await ModeratorGuard.IsModeratorAsync(Context.User, Context.Guild, Context.Guild.Id, Context.Client.Rest))
-            return ModeratorGuard.AccessDeniedCard();
-
-        return HelpSectionBuilder.BuildMessage("overview", ephemeral: true);
+        return HelpSectionBuilder.BuildMessage(section, ephemeral: true);
     }
 }
 
 internal static class HelpSectionBuilder
 {
-    public static InteractionMessageProperties BuildMessage(string section, bool ephemeral)
+    private static ActionRowProperties BuildTabsRow(string active) => new([
+        new ButtonProperties("help-tab:overview", "📋 Обзор", active == "overview" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonProperties("help-tab:music", "🎵 Музыка", active == "music" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonProperties("help-tab:ai", "🧠 ИИ & RAG", active == "ai" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonProperties("help-tab:setup", "🏗️ Сервер", active == "setup" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonProperties("help-tab:mod", "🛡️ Модерация", active == "mod" ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    ]);
+
+    public static InteractionMessageProperties BuildMessage(string? section, bool ephemeral)
     {
-        _ = section;
-        return EmbedTheme.Card(
-            "🤖 Команды бота Code-Guru",
-            "Все команды доступны прямо через **`/`** (без лишних подменю) или просто напишите в чат **`@Code-Guru <что сделать>`**:",
-            EmbedTheme.Primary,
-            [
-                new EmbedFieldProperties
-                {
-                    Name = "🧠 ИИ-Помощник: Код, Вопросы и История чата",
-                    Value = """
-                        • **`/ai`** `prompt` *(или `@Code-Guru ...` в чате)* — универсальный ИИ: напишет код, ответит на вопрос, найдёт в истории или организует сервер
-                        • **`/code`** `task` `[language]` — написать код, функцию или исправить ошибку (C#, Java, Python, JS, SQL)
-                        • **`/ask`** `question` — задать любой вопрос ИИ
-                        • **`/history`** `[query]` — найти сообщение/тему в истории переписки канала или сделать сводку чата
-                        """,
-                    Inline = false
-                },
-                new EmbedFieldProperties
-                {
-                    Name = "🚀 Поднять и организовать сервер (ИИ + вручную)",
-                    Value = """
-                        • **`/setup`** `theme` `[reset]` — поднять сервер с нуля под тематику (с подробными описаниями внутри каждого канала)
-                        • **`/reset-setup`** `[theme]` — полностью удалить старые каналы/группы/роли и заново пересобрать сервер с описаниями
-                        • **`/voice`** `name` `[group]` — быстро создать голосовой канал в нужной группе
-                        • **`/group`** `name` `[text-channels]` `[voice-channels]` — создать группу (категорию) и сразу добавить в неё каналы
-                        • **`/channel`** `name` `[group]` `[topic]` — создать текстовый канал в группе
-                        • **`/role`** `name` `[user]` — создать новую роль (и сразу выдать участнику)
-                        • **`/server`** — посмотреть текущие группы, голосовые, текстовые каналы и роли сервера
-                        """,
-                    Inline = false
-                },
-                new EmbedFieldProperties
-                {
-                    Name = "📰 Новости и Ветки обсуждения (Google Search + Gemini)",
-                    Value = """
-                        • **`/news`** `[topic]` `[thread]` — собрать свежие IT/технологические новости через Google Search и опубликовать с веткой обсуждения
-                        • **`/news-setup`** `[channel]` `[category]` — подготовить или создать специальный канал `#новости`
-                        • **`!news`** / **`!новости`** `[тема]` — быстрая публикация новостей через текстовую команду
-                        • **`!news thread`** `[тема]` — собрать и опубликовать новостной дайджест в ветку прямо в текущем канале
-                        • **`!news setup`** — быстрая настройка новостного канала
-                        """,
-                    Inline = false
-                },
-                new EmbedFieldProperties
-                {
-                    Name = "🎵 Музыкальный плеер (YouTube, Яндекс.Музыка, плейлисты)",
-                    Value = """
-                        • **`/play`** `query` — включить трек или плейлист (YouTube, Яндекс.Музыка, SoundCloud, поиск)
-                        • **`/now`** — показать играющий трек, автора, полосу прогресса и кнопки плеера
-                        • **`/queue`** `[page]` — показать список треков в очереди
-                        • **`/pause`** / **`/resume`** — пауза и продолжение воспроизведения
-                        • **`/skip`** `[count]` — пропустить трек (или несколько)
-                        • **`/stop`** — остановить музыку, очистить очередь и отключить бота
-                        • **`/shuffle`** — перемешать треки в очереди
-                        • **`/repeat`** `[mode]` — зацикливание (`off`, `track`, `queue`)
-                        • **`/volume`** `[1-100]` — изменить громкость звука
-                        """,
-                    Inline = false
-                },
-                new EmbedFieldProperties
-                {
-                    Name = "🛡️ Модерация и очистка чата",
-                    Value = """
-                        • **`/clear`** `[count]` `[user]` — очистить последние сообщения в чате
-                        • **`/remove-messages-user`** `user` — удалить сообщения конкретного пользователя
-                        • **`/remove-messages-after`** `count` — удалить последние сообщения
-                        • **`/ban`** `user` `[reason]` / **`/unban`** `user-id` — бан и разбан
-                        • **`/kick`** `user` `[reason]` — выгнать участника с сервера
-                        • **`/mute`** `user` `[minutes]` / **`/unmute`** `user` — мут и снятие мута
-                        • **`/warn`** `user` `reason` — выдать предупреждение
-                        • **`/announce`** `title` `message` — опубликовать объявление
-                        """,
-                    Inline = false
-                }
-            ],
-            ephemeral: ephemeral);
+        var key = section?.Trim().ToLowerInvariant() ?? "overview";
+
+        return key switch
+        {
+            "music" => EmbedTheme.Card(
+                "🎵 Музыкальный плеер и Радио (Lavalink v4.3 • DAVE E2EE)",
+                """
+                Доступно **всем участникам** голосовых комнат (или в чате через `!play`, `!radio`, `!skip`, `!stop`, `!now`, `!queue`):
+
+                • **`/play`** `query` — включить песню или плейлист (YouTube, SoundCloud, Яндекс.Музыка, Bandcamp, поиск)
+                • **`/radio`** `[station]` — запустить 24/7 радиоволну (`lofi`, `coding`, `synthwave`, `phonk`, `jazz`, `rock`, `chill`, `classical`)
+                • **`/now`** — карточка текущего трека, прогресс-бар и интерактивные кнопки плеера
+                • **`/queue`** `[page]` — список треков в очереди
+                • **`/filter`** `preset` — живые DSP-эффекты (`bassboost`, `nightcore`, `vaporwave`, `8d`, `lofi`, `karaoke`, `tremolo`, `off`)
+                • **`/seek`** `position` — перемотка (`1:30`, `+30`, `-15`)
+                • **`/pause`** / **`/resume`** / **`/skip`** `[count]` / **`/stop`** — управление воспроизведением
+                • **`/shuffle`** / **`/repeat`** `off|track|queue` / **`/volume`** `1..150`
+                • **`/remove`** `index` / **`/clear-queue`** — удалить трек или очистить очередь без остановки песни
+                """,
+                EmbedTheme.Success,
+                components: [BuildTabsRow("music")],
+                ephemeral: ephemeral),
+
+            "ai" => EmbedTheme.Card(
+                "🧠 ИИ-Ассистент, База Знаний (RAG pgvector) и Новости",
+                """
+                **Для всех участников:**
+                • **`/ask`** `question` — задать вопрос с поиском по правилам сервера (`pgvector`) и знаниям ИИ
+                • **`/code`** `task` `[language]` — написать, оптимизировать или исправить код
+                • **`/history`** `[query]` — найти тему в истории переписки канала или сделать сводку
+                • **`/summarize`** `[hours]` — ИИ-выжимка обсуждений канала за выбранные часы
+                • **`/ai`** `prompt` *(или `@Бот <вопрос>` в чате)* — универсальный ИИ-помощник
+
+                **База знаний и новости (модераторы и админы):**
+                • **`/kb-add`** `code` `title` `content` — добавить правило или FAQ в `pgvector`
+                • **`/kb-list`** / **`/kb-delete`** `code` / **`/kb-reindex`** — управление базой знаний
+                • **`/news`** `[topic]` / **`/news-setup`** — свежий дайджест новостей через Google Search с веткой обсуждения
+                """,
+                EmbedTheme.Purple,
+                components: [BuildTabsRow("ai")],
+                ephemeral: ephemeral),
+
+            "setup" => EmbedTheme.Card(
+                "🏗️ Организация сервера и Утилиты сообщества",
+                """
+                **Сообщество (для всех):**
+                • **`/server`** — обзор структуры сервера, ролей и статуса защиты
+                • **`/userinfo`** `[user]` — карточка участника (возраст аккаунта, роли, страйки)
+                • **`/poll`** `question` `options` — интерактивное голосование с живыми кнопками и шкалой
+
+                **Управление структурой (администраторы):**
+                • **`/setup`** `theme` — создать категории, голосовые, текстовые каналы с описаниями и базовые роли
+                • **`/organize`** `goal` — предложить план улучшений с кнопками `[Одобрить]` / `[Отклонить]`
+                • **`/reset-setup`** `[theme]` — двухэтапная пересборка сервера с защитой от потери каналов
+                • **`/voice`** / **`/channel`** / **`/group`** / **`/role`** — быстрое создание комнат, групп и ролей
+                """,
+                EmbedTheme.Cyan,
+                components: [BuildTabsRow("setup")],
+                ephemeral: ephemeral),
+
+            "mod" => EmbedTheme.Card(
+                "🛡️ Модерация и Безопасность чата",
+                """
+                **Настройка ИИ-модератора (`ManageGuild`):**
+                • **`/mod-setup`** `mod-channel` `[theme]` `[dry-run]` — задать закрытый канал для дайджестов
+                • **`/mod-settings`** — настроить пороги уверенности (`MinConfidence`), `DryRun` и лимит авто-банов
+                • **`/mod-run`** — запустить внеочередной часовой анализ сообщений
+
+                **Действия модераторов:**
+                • **`/mod-scan`** `user` — мгновенный ИИ-аудит сообщений участника за 24ч
+                • **`/cases`** `[user]` — история страйков и кейсов модерации
+                • **`/warn`** / **`/mute`** / **`/unmute`** / **`/kick`** / **`/ban`** / **`/unban`**
+                • **`/clear`** `[count]` `[user]` — быстрая очистка сообщений (до 14 дней)
+                • **`/slowmode`** `seconds` / **`/lock`** / **`/unlock`** — анти-спам и блокировка канала
+                • **`/announce`** `title` `message` — официальное объявление
+                """,
+                EmbedTheme.Warning,
+                components: [BuildTabsRow("mod")],
+                ephemeral: ephemeral),
+
+            _ => EmbedTheme.Card(
+                "🤖 Справочник команд Code-Guru",
+                "Выберите раздел кнопками ниже или используйте быстрые команды через **`/`**:",
+                EmbedTheme.Primary,
+                [
+                    new EmbedFieldProperties
+                    {
+                        Name = "🎵 Музыка и Радио (для всех)",
+                        Value = "`/play`, `/radio`, `/now`, `/queue`, `/filter`, `/seek`, `/skip`, `/stop`, `/volume`",
+                        Inline = false
+                    },
+                    new EmbedFieldProperties
+                    {
+                        Name = "🧠 ИИ-Помощник и RAG База знаний",
+                        Value = "`/ask`, `/code`, `/history`, `/summarize`, `/ai`, `/kb-add`, `/kb-list`, `/news`",
+                        Inline = false
+                    },
+                    new EmbedFieldProperties
+                    {
+                        Name = "🏗️ Сервер и Сообщество",
+                        Value = "`/poll`, `/userinfo`, `/server`, `/setup`, `/organize`, `/voice`, `/group`, `/channel`, `/role`",
+                        Inline = false
+                    },
+                    new EmbedFieldProperties
+                    {
+                        Name = "🛡️ Защита и Модерация",
+                        Value = "`/mod-setup`, `/mod-settings`, `/mod-scan`, `/cases`, `/warn`, `/mute`, `/kick`, `/ban`, `/clear`, `/lock`",
+                        Inline = false
+                    }
+                ],
+                components: [BuildTabsRow("overview")],
+                ephemeral: ephemeral)
+        };
     }
 }

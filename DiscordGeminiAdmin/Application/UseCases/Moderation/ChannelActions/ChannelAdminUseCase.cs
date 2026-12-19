@@ -64,7 +64,8 @@ public sealed record CreateServerGroup(
 public sealed record CreateOrAssignServerRole(
     GuildId GuildId,
     string RoleName,
-    MemberId? AssignToMember);
+    MemberId? AssignToMember,
+    MemberId? ModeratorId = null);
 
 public sealed record SummarizeChannelMessages(
     GuildId GuildId,
@@ -72,15 +73,14 @@ public sealed record SummarizeChannelMessages(
     string ChannelName,
     int Hours);
 
-public sealed class ChannelAdminUseCase(
-    IGuildGateway guildGateway,
-    IDiscordNotifier notifier,
-    IGuildProfileRepository guildProfiles,
-    IBufferedMessageRepository bufferedMessages,
-    IModerationAi moderationAi,
-    TimeProvider timeProvider)
+public static class ChannelAdminUseCase
 {
-    public async Task<Result<int>> Handle(PurgeChannelMessages command, CancellationToken ct)
+    public static async ValueTask<Result<int>> Handle(
+        PurgeChannelMessages command,
+        IGuildGateway guildGateway,
+        IDiscordNotifier notifier,
+        IGuildProfileRepository guildProfiles,
+        CancellationToken ct)
     {
         var count = Math.Clamp(command.Count, 1, 100);
         var reason = string.IsNullOrWhiteSpace(command.Reason) ? $"Очистка {count} сообщений" : command.Reason.Trim();
@@ -105,7 +105,12 @@ public sealed class ChannelAdminUseCase(
         return res;
     }
 
-    public async Task<Result> Handle(SetChannelSlowmode command, CancellationToken ct)
+    public static async ValueTask<Result> Handle(
+        SetChannelSlowmode command,
+        IGuildGateway guildGateway,
+        IDiscordNotifier notifier,
+        IGuildProfileRepository guildProfiles,
+        CancellationToken ct)
     {
         var seconds = Math.Clamp(command.Seconds, 0, 21600);
         var reason = string.IsNullOrWhiteSpace(command.Reason)
@@ -135,7 +140,12 @@ public sealed class ChannelAdminUseCase(
         return Result.Ok();
     }
 
-    public async Task<Result> Handle(LockUnlockChannel command, CancellationToken ct)
+    public static async ValueTask<Result> Handle(
+        LockUnlockChannel command,
+        IGuildGateway guildGateway,
+        IDiscordNotifier notifier,
+        IGuildProfileRepository guildProfiles,
+        CancellationToken ct)
     {
         var reason = string.IsNullOrWhiteSpace(command.Reason)
             ? (command.Locked ? "Экстренная блокировка канала" : "Разблокировка канала")
@@ -164,7 +174,7 @@ public sealed class ChannelAdminUseCase(
         return Result.Ok();
     }
 
-    public Task<Result> Handle(PublishAnnouncement command, CancellationToken ct) =>
+    public static Task<Result> Handle(PublishAnnouncement command, IGuildGateway guildGateway, CancellationToken ct) =>
         guildGateway.SendAnnouncementAsync(
             command.ChannelId,
             command.Title,
@@ -173,15 +183,20 @@ public sealed class ChannelAdminUseCase(
             command.MentionRoleId,
             ct);
 
-    public async Task<Result> Handle(ManageMemberRole command, CancellationToken ct)
+    public static async ValueTask<Result> Handle(
+        ManageMemberRole command,
+        IGuildGateway guildGateway,
+        IDiscordNotifier notifier,
+        IGuildProfileRepository guildProfiles,
+        CancellationToken ct)
     {
         var reason = string.IsNullOrWhiteSpace(command.Reason)
             ? (command.AddRole ? "Выдача роли администратором" : "Снятие роли администратором")
             : command.Reason.Trim();
 
         var res = command.AddRole
-            ? await guildGateway.AssignRoleAsync(command.GuildId, command.TargetId, command.RoleId, reason, ct)
-            : await guildGateway.RemoveRoleAsync(command.GuildId, command.TargetId, command.RoleId, reason, ct);
+            ? await guildGateway.AssignRoleAsync(command.GuildId, command.TargetId, command.RoleId, reason, ct, command.ModeratorId)
+            : await guildGateway.RemoveRoleAsync(command.GuildId, command.TargetId, command.RoleId, reason, ct, command.ModeratorId);
 
         if (res.IsFailed)
             return res;
@@ -203,7 +218,7 @@ public sealed class ChannelAdminUseCase(
         return Result.Ok();
     }
 
-    public Task<Result<ChannelId>> Handle(CreateServerChannel command, CancellationToken ct) =>
+    public static Task<Result<ChannelId>> Handle(CreateServerChannel command, IGuildGateway guildGateway, CancellationToken ct) =>
         guildGateway.CreateQuickChannelAsync(
             command.GuildId,
             command.Name,
@@ -213,7 +228,7 @@ public sealed class ChannelAdminUseCase(
             "Быстрое создание канала",
             ct);
 
-    public async Task<Result<int>> Handle(CreateServerGroup command, CancellationToken ct)
+    public static async ValueTask<Result<int>> Handle(CreateServerGroup command, IGuildGateway guildGateway, CancellationToken ct)
     {
         var groupName = command.GroupName.Trim();
         var changes = new List<ProposedChange>
@@ -223,7 +238,7 @@ public sealed class ChannelAdminUseCase(
 
         if (!string.IsNullOrWhiteSpace(command.TextChannelsCsv))
         {
-            foreach (var raw in command.TextChannelsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var raw in command.TextChannelsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(15))
             {
                 changes.Add(new ProposedChange(
                     ProposedChangeKind.CreateTextChannel,
@@ -236,7 +251,7 @@ public sealed class ChannelAdminUseCase(
 
         if (!string.IsNullOrWhiteSpace(command.VoiceChannelsCsv))
         {
-            foreach (var raw in command.VoiceChannelsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            foreach (var raw in command.VoiceChannelsCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(10))
             {
                 changes.Add(new ProposedChange(
                     ProposedChangeKind.CreateVoiceChannel,
@@ -251,15 +266,22 @@ public sealed class ChannelAdminUseCase(
         return res.IsSuccess ? Result.Ok(changes.Count) : res.ToResult<int>();
     }
 
-    public Task<Result<ulong>> Handle(CreateOrAssignServerRole command, CancellationToken ct) =>
+    public static Task<Result<ulong>> Handle(CreateOrAssignServerRole command, IGuildGateway guildGateway, CancellationToken ct) =>
         guildGateway.CreateOrAssignRoleAsync(
             command.GuildId,
             command.RoleName,
             command.AssignToMember,
             "Создание/выдача роли через /role",
-            ct);
+            ct,
+            command.ModeratorId);
 
-    public async Task<Result<string>> Handle(SummarizeChannelMessages query, CancellationToken ct)
+    public static async ValueTask<Result<string>> Handle(
+        SummarizeChannelMessages query,
+        IGuildProfileRepository guildProfiles,
+        IBufferedMessageRepository bufferedMessages,
+        IModerationAi moderationAi,
+        TimeProvider timeProvider,
+        CancellationToken ct)
     {
         var hours = Math.Clamp(query.Hours, 1, 48);
         var since = timeProvider.GetUtcNow().UtcDateTime.AddHours(-hours);

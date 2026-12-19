@@ -24,6 +24,26 @@ public sealed class ModerationCase(Guid id) : AggregationRoot<Guid>(id)
             OpenedAt = now
         };
 
+    public Result EnsureCanBan() =>
+        Status == ModerationCaseStatus.Open
+            ? Result.Ok()
+            : Result.Fail(ModerationErrors.InvalidStatusForBan());
+
+    public Result EnsureCanKick() =>
+        Status == ModerationCaseStatus.Open
+            ? Result.Ok()
+            : Result.Fail(ModerationErrors.InvalidStatusForKick());
+
+    public Result EnsureCanTimeout() =>
+        Status == ModerationCaseStatus.Open
+            ? Result.Ok()
+            : Result.Fail(ModerationErrors.InvalidStatusForTimeout());
+
+    public Result EnsureCanRevert() =>
+        Status == ModerationCaseStatus.Banned
+            ? Result.Ok()
+            : Result.Fail(ModerationErrors.InvalidStatusForRevert());
+
     public Result Ban(BanSource source, DateTime now)
     {
         if (Status != ModerationCaseStatus.Open)
@@ -53,6 +73,16 @@ public sealed class ModerationCase(Guid id) : AggregationRoot<Guid>(id)
             return Result.Fail(ModerationErrors.InvalidStatusForTimeout());
 
         Status = ModerationCaseStatus.TimedOut;
+        ResolvedAt = now;
+        return Result.Ok();
+    }
+
+    public Result Warn(DateTime now)
+    {
+        if (Status != ModerationCaseStatus.Open)
+            return Result.Fail(ModerationErrors.InvalidStatusForWarn());
+
+        Status = ModerationCaseStatus.Warned;
         ResolvedAt = now;
         return Result.Ok();
     }

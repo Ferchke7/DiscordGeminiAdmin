@@ -67,10 +67,18 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("guild_id");
 
+                    b.Property<DateTime?>("LastModeratedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_moderated_at");
+
                     b.Property<string>("ModChannelId")
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("mod_channel_id");
+
+                    b.Property<string>("NewsChannelId")
+                        .HasColumnType("text")
+                        .HasColumnName("news_channel_id");
 
                     b.Property<string>("Theme")
                         .IsRequired()
@@ -212,8 +220,17 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_buffered_messages");
 
+                    b.HasIndex("CreatedAt")
+                        .HasDatabaseName("ix_buffered_messages_created_at");
+
                     b.HasIndex("GuildId", "CreatedAt")
                         .HasDatabaseName("ix_buffered_messages_guild_id_created_at");
+
+                    b.HasIndex("GuildId", "AuthorId", "CreatedAt")
+                        .HasDatabaseName("ix_buffered_messages_guild_id_author_id_created_at");
+
+                    b.HasIndex("GuildId", "ChannelId", "CreatedAt")
+                        .HasDatabaseName("ix_buffered_messages_guild_id_channel_id_created_at");
 
                     b.ToTable("buffered_messages", (string)null);
                 });
@@ -251,6 +268,12 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("status");
 
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.ComplexProperty(typeof(Dictionary<string, object>), "Assessment", "DiscordGeminiAdmin.Domain.Moderation.ModerationCase.Assessment#RiskAssessment", b1 =>
                         {
                             b1.IsRequired();
@@ -280,6 +303,9 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("GuildId", "ResolvedAt")
                         .HasDatabaseName("ix_moderation_cases_guild_id_resolved_at");
+
+                    b.HasIndex("GuildId", "MemberId", "OpenedAt")
+                        .HasDatabaseName("ix_moderation_cases_guild_id_member_id_opened_at");
 
                     b.ToTable("moderation_cases", (string)null);
                 });
@@ -313,6 +339,12 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)")
                         .HasColumnName("summary");
+
+                    b.Property<uint>("Version")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
 
                     b.HasKey("Id")
                         .HasName("pk_structure_proposals");
@@ -369,6 +401,9 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
                     b.HasKey("Id")
                         .HasName("pk_knowledge_chunks");
 
+                    b.HasIndex("DocumentId")
+                        .HasDatabaseName("ix_knowledge_chunks_document_id");
+
                     b.HasIndex("Embedding")
                         .HasDatabaseName("ix_knowledge_chunks_embedding");
 
@@ -377,6 +412,9 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("GuildId")
                         .HasDatabaseName("ix_knowledge_chunks_guild_id");
+
+                    b.HasIndex("GuildId", "DocumentId")
+                        .HasDatabaseName("ix_knowledge_chunks_guild_id_document_id");
 
                     b.ToTable("knowledge_chunks", (string)null);
                 });
@@ -455,6 +493,16 @@ namespace DiscordGeminiAdmin.Infrastructure.Persistence.Migrations
                         });
 
                     b.Navigation("Changes");
+                });
+
+            modelBuilder.Entity("DiscordGeminiAdmin.Infrastructure.Knowledge.KnowledgeChunkRecord", b =>
+                {
+                    b.HasOne("DiscordGeminiAdmin.Domain.Knowledge.KnowledgeDocument", null)
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_knowledge_chunks_knowledge_documents_document_id");
                 });
 #pragma warning restore 612, 618
         }

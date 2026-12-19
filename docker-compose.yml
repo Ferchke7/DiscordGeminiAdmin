@@ -18,19 +18,25 @@ services:
       retries: 10
 
   dga-lavalink:
-    image: ghcr.io/lavalink-devs/lavalink:4
+    image: ghcr.io/lavalink-devs/lavalink:4.3.0
     container_name: dga-lavalink
     restart: unless-stopped
-    user: root
     environment:
       - _JAVA_OPTIONS=-Xmx512M
       - LAVALINK_PASSWORD=${LAVALINK_PASSWORD:-youshallnotpass}
-      - YANDEX_MUSIC_TOKEN=${YANDEX_MUSIC_TOKEN:-placeholder_token}
+      - YANDEX_MUSIC_ENABLED=${YANDEX_MUSIC_ENABLED:-false}
+      - YANDEX_MUSIC_TOKEN=${YANDEX_MUSIC_TOKEN:-}
     volumes:
-      - ./lavalink/application.yml:/opt/Lavalink/application.yml
-      - dga-lavalink-plugins:/opt/Lavalink/plugins
+      - ./lavalink/application.yml:/opt/Lavalink/application.yml:ro
+      - dga-lavalink-plugins-v43:/opt/Lavalink/plugins
     ports:
       - "127.0.0.1:2333:2333"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/2333' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+      start_period: 15s
 
   dga-bot:
     image: ${IMAGE_NAME:-ghcr.io/ferchke7/discordgeminiadmin}:${IMAGE_TAG:-latest}
@@ -43,7 +49,7 @@ services:
       dga-db:
         condition: service_healthy
       dga-lavalink:
-        condition: service_started
+        condition: service_healthy
     env_file:
       - .env
     environment:
@@ -51,8 +57,9 @@ services:
       ConnectionStrings__DefaultConnection: ${ConnectionStrings__DefaultConnection:-Host=dga-db;Port=5432;Database=${POSTGRES_DB:-discord_gemini_admin};Username=${POSTGRES_USER:-dga};Password=${POSTGRES_PASSWORD:-dga}}
       Discord__Token: ${Discord__Token:-${DISCORD_TOKEN:-}}
       Gemini__ApiKey: ${Gemini__ApiKey:-${GEMINI_API_KEY:-}}
-      Gemini__Models__Moderation: ${Gemini__Models__Moderation:-${GEMINI_MODERATION_MODEL:-gemini-2.5-flash}}
-      Gemini__Models__Structure: ${Gemini__Models__Structure:-${GEMINI_STRUCTURE_MODEL:-gemini-2.5-pro}}
+      Gemini__Models__Moderation: ${Gemini__Models__Moderation:-${GEMINI_MODERATION_MODEL:-gemini-3.8-flash}}
+      Gemini__Models__Structure: ${Gemini__Models__Structure:-${GEMINI_STRUCTURE_MODEL:-gemini-3.8-flash}}
+      Gemini__Models__News: ${Gemini__Models__News:-${GEMINI_NEWS_MODEL:-gemini-3.8-flash}}
       Gemini__Models__Embedding: ${Gemini__Models__Embedding:-${GEMINI_EMBEDDING_MODEL:-gemini-embedding-001}}
       Gemini__EmbeddingDimensions: ${Gemini__EmbeddingDimensions:-${GEMINI_EMBEDDING_DIMENSIONS:-768}}
       Lavalink__BaseAddress: ${Lavalink__BaseAddress:-http://dga-lavalink:2333}
@@ -61,11 +68,11 @@ services:
       AutoBan__Enabled: ${AutoBan__Enabled:-${AUTOBAN_ENABLED:-true}}
       AutoBan__DryRun: ${AutoBan__DryRun:-${AUTOBAN_DRY_RUN:-true}}
       AutoBan__MinConfidence: ${AutoBan__MinConfidence:-${AUTOBAN_MIN_CONFIDENCE:-0.95}}
-      AutoBan__MinEvidenceMessages: ${AutoBan__MinEvidenceMessages:-${AUTOBAN_MIN_EVIDENCE:-2}}
+      AutoBan__MinEvidenceMessages: ${AutoBan__MinEvidenceMessages:-${AUTOBAN_MIN_EVIDENCE:-3}}
       AutoBan__MaxPerHour: ${AutoBan__MaxPerHour:-${AUTOBAN_MAX_PER_HOUR:-3}}
       Digest__Cron: ${Digest__Cron:-${DIGEST_CRON:-0 * * * *}}
       Retention__MessageBufferHours: ${Retention__MessageBufferHours:-${RETENTION_HOURS:-48}}
 
 volumes:
   dga-postgres-data:
-  dga-lavalink-plugins:
+  dga-lavalink-plugins-v43:

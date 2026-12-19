@@ -99,3 +99,9 @@ stateDiagram-v2
 | `S101` | `StructureErrors.EmptyProposal` | План изменений пуст |
 | `S201` | `StructureErrors.ProposalNotFound` | План изменений не найден |
 | `S202` | `StructureErrors.InvalidStatusForApprove` | План уже обработан |
+| `V101` | `MusicErrors.LavalinkUnavailable` | Узел Lavalink ещё прогревается или временно недоступен |
+| `V102` | `MusicErrors.UserNotInVoiceChannel` | Пользователь не подключён к голосовому каналу |
+| `V103` | `MusicErrors.DifferentVoiceChannel` | Пользователь находится не в том голосовом канале, где играет бот |
+| `V104` | `MusicErrors.UnsafeOrUnsupportedUrl` | Ссылка не входит в список доверенных музыкальных платформ (защита от SSRF) |
+| `V201` | `MusicErrors.TrackNotFound` | По запросу треки не найдены |
+| `V204` | `MusicErrors.InvalidSeekPosition` | Некорректный формат времени перемотки |

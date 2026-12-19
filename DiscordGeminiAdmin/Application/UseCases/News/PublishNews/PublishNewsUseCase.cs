@@ -22,10 +22,16 @@ public static class PublishNewsUseCase
         IGuildProfileRepository guildProfiles,
         CancellationToken cancellationToken)
     {
+        var profile = await guildProfiles.GetByGuildIdAsync(command.GuildId, cancellationToken);
+
         ChannelId targetChannelId;
         if (command.TargetChannelId.HasValue)
         {
             targetChannelId = command.TargetChannelId.Value;
+        }
+        else if (profile?.NewsChannelId is { } savedNewsChannel)
+        {
+            targetChannelId = savedNewsChannel;
         }
         else
         {
@@ -41,7 +47,6 @@ public static class PublishNewsUseCase
             targetChannelId = channelResult.Value;
         }
 
-        var profile = await guildProfiles.GetByGuildIdAsync(command.GuildId, cancellationToken);
         var effectiveTopic = !string.IsNullOrWhiteSpace(command.Topic)
             ? command.Topic.Trim()
             : profile?.Theme.Value;

@@ -45,7 +45,10 @@ public static class RunHourlyModerationUseCase
         if (profile is null)
             return Result.Fail(GuildErrors.NotConfigured());
 
-        var periodStart = now.AddHours(-1);
+        var periodStart = profile.LastModeratedAt is { } last && last > now.AddHours(-2) && last < now
+            ? last
+            : now.AddHours(-1);
+
         var recentMessages = await bufferedMessages.GetSinceAsync(command.GuildId, periodStart, cancellationToken);
         if (recentMessages.Count == 0)
             return Result.Ok(new RunHourlyModerationSummary(0, 0, null));
@@ -83,7 +86,7 @@ public static class RunHourlyModerationUseCase
             b => b.MemberId,
             b => b.Messages.Select(m => m.MessageId).ToHashSet());
 
-        var autoBansLastHour = await cases.CountAutoBansSinceAsync(command.GuildId, periodStart, cancellationToken);
+        var autoBansLastHour = await cases.CountAutoBansSinceAsync(command.GuildId, now.AddHours(-1), cancellationToken);
         var digestItems = new List<HourlyDigestItem>();
         var openedCases = 0;
         var autoBanned = 0;
@@ -95,7 +98,6 @@ public static class RunHourlyModerationUseCase
             if (!ModerationReason.TryFrom(item.Reason, out var reason))
                 continue;
 
-            // Пост-валидация: принимаем только ссылку на правило, реально присутствующую в RAG этой гильдии.
             RuleReference? ruleRef = null;
             if (!string.IsNullOrWhiteSpace(item.RuleCode)
                 && validRuleCodes.Contains(item.RuleCode)
@@ -104,7 +106,6 @@ public static class RunHourlyModerationUseCase
                 ruleRef = validatedRule;
             }
 
-            // Пост-валидация доказательств: учитываем только ID сообщений из входного батча этого участника.
             var validMsgSet = messageIdsByMember.GetValueOrDefault(item.MemberId);
             var verifiedEvidenceCount = validMsgSet is null
                 ? 0
@@ -122,20 +123,16 @@ public static class RunHourlyModerationUseCase
                 ? profile.ModerationPolicy.CanAutoBan(assessment, memberProfileResult.Value, autoBansLastHour)
                 : memberProfileResult.ToResult();
 
-            if (policyVerdict.IsSuccess)
+            if (policyVerdict.IsSuccess && moderationCase.EnsureCanBan().IsSuccess)
             {
-                var banDomain = moderationCase.Ban(BanSource.Auto, now);
-                if (banDomain.IsSuccess)
+                var banDiscord = await gateway.BanAsync(
+                    command.GuildId, item.MemberId, reason.Value, cancellationToken);
+                if (banDiscord.IsSuccess && moderationCase.Ban(BanSource.Auto, now).IsSuccess)
                 {
-                    var banDiscord = await gateway.BanAsync(
-                        command.GuildId, item.MemberId, reason.Value, cancellationToken);
-                    if (banDiscord.IsSuccess)
-                    {
-                        autoBansLastHour++;
-                        autoBanned++;
-                        await notifier.SendAutoBanAuditCardAsync(profile.ModChannelId, moderationCase, cancellationToken);
-                        continue;
-                    }
+                    autoBansLastHour++;
+                    autoBanned++;
+                    await notifier.SendAutoBanAuditCardAsync(profile.ModChannelId, moderationCase, cancellationToken);
+                    continue;
                 }
             }
 
@@ -165,6 +162,7 @@ public static class RunHourlyModerationUseCase
             }
         }
 
+        profile.MarkModerated(now);
         await unitOfWork.SaveAsync(cancellationToken);
 
         if (digestToPublish is not null)

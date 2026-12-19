@@ -37,10 +37,13 @@ public static class DependencyInjection
     private static ModerationPolicy BindDefaultModerationPolicy(IConfiguration configuration)
     {
         var section = configuration.GetSection("AutoBan");
+        var enabled = section.GetValue("Enabled", true);
+        var dryRun = !enabled || section.GetValue("DryRun", true);
+
         return new ModerationPolicy(
-            MinConfidence: section.GetValue("MinConfidence", 0.95),
-            MinEvidenceMessages: section.GetValue("MinEvidenceMessages", 3),
-            MaxAutoBansPerHour: section.GetValue("MaxPerHour", 3),
-            DryRun: section.GetValue("DryRun", true));
+            MinConfidence: Math.Clamp(section.GetValue("MinConfidence", 0.95), 0.5, 1.0),
+            MinEvidenceMessages: Math.Max(1, section.GetValue("MinEvidenceMessages", 3)),
+            MaxAutoBansPerHour: enabled ? Math.Max(0, section.GetValue("MaxPerHour", 3)) : 0,
+            DryRun: dryRun);
     }
 }

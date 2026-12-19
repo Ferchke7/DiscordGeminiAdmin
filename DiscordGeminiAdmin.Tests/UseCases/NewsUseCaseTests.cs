@@ -110,11 +110,13 @@ public sealed class NewsUseCaseTests
     [Fact]
     public async Task SetupNewsChannelUseCase_CallsEnsureNewsChannel()
     {
+        var uow = Substitute.For<DiscordGeminiAdmin.Application.Dependencies.Persistence.IUnitOfWork>();
+        var now = new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc);
         _gateway.EnsureNewsChannelAsync(_guildId, "новости-дня", "📰 ДАЙДЖЕСТ", Arg.Any<CancellationToken>())
             .Returns(Result.Ok(_newsChannelId));
 
         var command = new SetupNewsChannel(_guildId, "новости-дня", "📰 ДАЙДЖЕСТ");
-        var result = await SetupNewsChannelUseCase.Handle(command, _gateway, CancellationToken.None);
+        var result = await SetupNewsChannelUseCase.Handle(command, _gateway, _guilds, uow, now, CancellationToken.None);
 
         result.IsSuccess.ShouldBeTrue();
         result.Value.ShouldBe(_newsChannelId);

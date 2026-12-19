@@ -5,13 +5,35 @@ using FluentResults;
 namespace DiscordGeminiAdmin.Domain.Guilds;
 
 /// <summary>Профиль и настройки модерации конкретного Discord-сервера.</summary>
-public sealed class GuildProfile(Guid id) : AggregationRoot<Guid>(id)
+public sealed class GuildProfile : AggregationRoot<Guid>
 {
-    public required GuildId GuildId { get; init; }
-    public required ServerTheme Theme { get; set; }
-    public required ChannelId ModChannelId { get; set; }
-    public required ModerationPolicy ModerationPolicy { get; set; }
-    public required DateTime UpdatedAt { get; set; }
+    private GuildProfile() : base(Guid.Empty)
+    {
+        ModerationPolicy = null!;
+    }
+
+    private GuildProfile(
+        Guid id,
+        GuildId guildId,
+        ServerTheme theme,
+        ChannelId modChannelId,
+        ModerationPolicy moderationPolicy,
+        DateTime updatedAt) : base(id)
+    {
+        GuildId = guildId;
+        Theme = theme;
+        ModChannelId = modChannelId;
+        ModerationPolicy = moderationPolicy;
+        UpdatedAt = updatedAt;
+    }
+
+    public GuildId GuildId { get; private set; }
+    public ServerTheme Theme { get; private set; }
+    public ChannelId ModChannelId { get; private set; }
+    public ChannelId? NewsChannelId { get; private set; }
+    public ModerationPolicy ModerationPolicy { get; private set; }
+    public DateTime? LastModeratedAt { get; private set; }
+    public DateTime UpdatedAt { get; private set; }
 
     public static GuildProfile Create(
         GuildId guildId,
@@ -19,14 +41,7 @@ public sealed class GuildProfile(Guid id) : AggregationRoot<Guid>(id)
         ChannelId modChannelId,
         ModerationPolicy policy,
         DateTime now) =>
-        new(Guid.CreateVersion7())
-        {
-            GuildId = guildId,
-            Theme = theme,
-            ModChannelId = modChannelId,
-            ModerationPolicy = policy,
-            UpdatedAt = now
-        };
+        new(Guid.CreateVersion7(), guildId, theme, modChannelId, policy, now);
 
     public Result UpdateConfiguration(
         ServerTheme theme,
@@ -46,5 +61,17 @@ public sealed class GuildProfile(Guid id) : AggregationRoot<Guid>(id)
         ModerationPolicy = policy;
         UpdatedAt = now;
         return Result.Ok();
+    }
+
+    public void SetNewsChannel(ChannelId newsChannelId, DateTime now)
+    {
+        NewsChannelId = newsChannelId;
+        UpdatedAt = now;
+    }
+
+    public void MarkModerated(DateTime periodEnd)
+    {
+        LastModeratedAt = periodEnd;
+        UpdatedAt = periodEnd;
     }
 }

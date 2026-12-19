@@ -10,17 +10,18 @@ using LavalinkVoiceState = Lavalink4NET.Clients.VoiceState;
 namespace DiscordGeminiAdmin.Infrastructure.Audio;
 
 /// <summary>
-/// Адаптер между NetCord GatewayClient и Lavalink4NET IDiscordClientWrapper.
-/// Передаёт события смены голосовых серверов и состояний участников в Lavalink,
-/// и транслирует запросы на подключение бота к голосовым каналам через GatewayClient.
+/// Надёжный адаптер между NetCord GatewayClient и Lavalink4NET IDiscordClientWrapper.
+/// Изолирует голосовые сессии по паре (GuildId, UserId), корректно ожидает события READY
+/// и подключает бота с selfDeaf = true.
 /// </summary>
 public sealed class NetCordLavalinkClientWrapper : IDiscordClientWrapper, IDisposable
 {
     private readonly GatewayClient _gatewayClient;
     private readonly ILogger<NetCordLavalinkClientWrapper> _logger;
-    private readonly ConcurrentDictionary<ulong, LavalinkVoiceState> _voiceStates = new();
+    private readonly ConcurrentDictionary<(ulong GuildId, ulong UserId), LavalinkVoiceState> _voiceStates = new();
     private readonly TaskCompletionSource<ClientInformation> _readyTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private ulong _currentUserId;
+    private int _isGatewayReady;
 
     public event AsyncEventHandler<VoiceServerUpdatedEventArgs>? VoiceServerUpdated;
     public event AsyncEventHandler<VoiceStateUpdatedEventArgs>? VoiceStateUpdated;
@@ -32,6 +33,13 @@ public sealed class NetCordLavalinkClientWrapper : IDiscordClientWrapper, IDispo
         _gatewayClient = gatewayClient;
         _logger = logger;
 
+        if (_gatewayClient.Cache.User is { } cachedUser)
+        {
+            _currentUserId = cachedUser.Id;
+            Volatile.Write(ref _isGatewayReady, 1);
+            _readyTcs.TrySetResult(new ClientInformation("NetCord", cachedUser.Id, 1));
+        }
+
         _gatewayClient.Ready += HandleReadyAsync;
         _gatewayClient.VoiceServerUpdate += HandleVoiceServerUpdateAsync;
         _gatewayClient.VoiceStateUpdate += HandleVoiceStateUpdateAsync;
@@ -39,14 +47,21 @@ public sealed class NetCordLavalinkClientWrapper : IDiscordClientWrapper, IDispo
 
     public async ValueTask<ClientInformation> WaitForReadyAsync(CancellationToken cancellationToken = default)
     {
-        var currentId = _currentUserId != 0 ? _currentUserId : _gatewayClient.Cache.User?.Id ?? _gatewayClient.Id;
-        if (currentId != 0)
+        if (Volatile.Read(ref _isGatewayReady) == 1 && _currentUserId != 0)
         {
-            return new ClientInformation("NetCord", currentId, 1);
+            return new ClientInformation("NetCord", _currentUserId, 1);
         }
 
-        using var registration = cancellationToken.Register(() => _readyTcs.TrySetCanceled(cancellationToken));
-        return await _readyTcs.Task.ConfigureAwait(false);
+        if (_gatewayClient.Cache.User is { } user)
+        {
+            _currentUserId = user.Id;
+            Volatile.Write(ref _isGatewayReady, 1);
+            var info = new ClientInformation("NetCord", user.Id, 1);
+            _readyTcs.TrySetResult(info);
+            return info;
+        }
+
+        return await _readyTcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask SendVoiceUpdateAsync(
@@ -58,9 +73,10 @@ public sealed class NetCordLavalinkClientWrapper : IDiscordClientWrapper, IDispo
     {
         try
         {
+            var effectiveDeaf = voiceChannelId.HasValue || selfDeaf;
             var props = new VoiceStateProperties(guildId, voiceChannelId)
             {
-                SelfDeaf = selfDeaf,
+                SelfDeaf = effectiveDeaf,
                 SelfMute = selfMute
             };
 
@@ -79,11 +95,21 @@ public sealed class NetCordLavalinkClientWrapper : IDiscordClientWrapper, IDispo
         bool includeBots = false,
         CancellationToken cancellationToken = default)
     {
+        var botId = _currentUserId != 0 ? _currentUserId : _gatewayClient.Cache.User?.Id ?? _gatewayClient.Id;
+
         if (_gatewayClient.Cache.Guilds.TryGetValue(guildId, out var guild))
         {
             var users = guild.VoiceStates.Values
                 .Where(s => s.ChannelId == voiceChannelId)
-                .Where(s => includeBots || (guild.Users.TryGetValue(s.UserId, out var u) && !u.IsBot))
+                .Where(s =>
+                {
+                    if (includeBots)
+                        return true;
+                    if (s.UserId == botId)
+                        return false;
+                    // Если участник ещё не попал в guild.Users кэш, считаем его реальным слушателем, чтобы не выкинуть бота
+                    return !guild.Users.TryGetValue(s.UserId, out var u) || !u.IsBot;
+                })
                 .Select(s => s.UserId)
                 .ToImmutableArray();
 
@@ -96,6 +122,7 @@ public sealed class NetCordLavalinkClientWrapper : IDiscordClientWrapper, IDispo
     private ValueTask HandleReadyAsync(ReadyEventArgs args)
     {
         _currentUserId = args.User.Id;
+        Volatile.Write(ref _isGatewayReady, 1);
         _readyTcs.TrySetResult(new ClientInformation("NetCord", args.User.Id, 1));
         return ValueTask.CompletedTask;
     }
@@ -115,9 +142,14 @@ public sealed class NetCordLavalinkClientWrapper : IDiscordClientWrapper, IDispo
         var currentUserId = _currentUserId != 0 ? _currentUserId : _gatewayClient.Cache.User?.Id ?? _gatewayClient.Id;
         var isCurrentUser = currentUserId != 0 && args.UserId == currentUserId;
 
+        var key = (args.GuildId, args.UserId);
         var newVoiceState = new LavalinkVoiceState(args.ChannelId, args.SessionId);
-        _voiceStates.TryGetValue(args.UserId, out var oldVoiceState);
-        _voiceStates[args.UserId] = newVoiceState;
+        _voiceStates.TryGetValue(key, out var oldVoiceState);
+
+        if (args.ChannelId.HasValue)
+            _voiceStates[key] = newVoiceState;
+        else
+            _voiceStates.TryRemove(key, out _);
 
         if (VoiceStateUpdated is { } handler)
         {

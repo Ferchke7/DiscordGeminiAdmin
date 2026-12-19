@@ -6,11 +6,12 @@ dotnet_sort_system_directives_first = true
 
 # Чистая архитектура: ключ = слой (сегмент namespace), значение = слои/namespace, от которых он НЕ должен зависеть.
 dotnet_diagnostic.DGA0001.severity = error
-dotnet_code_quality.DGA0001.Domain         = Application, Infrastructure, Presentation
-dotnet_code_quality.DGA0001.Application    = Infrastructure, Presentation
+dotnet_code_quality.DGA0001.SharedKernel   = Domain, Application, Infrastructure, Presentation
+dotnet_code_quality.DGA0001.Domain         = Application, Infrastructure, Presentation, NetCord, Google.GenAI, Lavalink4NET, Microsoft.EntityFrameworkCore, Hangfire, Wolverine
+dotnet_code_quality.DGA0001.Application    = Infrastructure, Presentation, NetCord, Google.GenAI, Lavalink4NET, Microsoft.EntityFrameworkCore, Hangfire
 dotnet_code_quality.DGA0001.Infrastructure = Presentation
-# Presentation обращается к Application только через IMessageBus (Wolverine), к Infrastructure - никогда.
-dotnet_code_quality.DGA0001.Presentation   = Infrastructure
+# Presentation обращается к Application только через IMessageBus (Wolverine), к Infrastructure и внешним SDK БД/ИИ/Аудио - никогда.
+dotnet_code_quality.DGA0001.Presentation   = Infrastructure, Lavalink4NET, Google.GenAI, Microsoft.EntityFrameworkCore, Hangfire, Npgsql
 
 dotnet_diagnostic.AsyncFixer01.severity = error
 dotnet_diagnostic.AsyncFixer02.severity = error

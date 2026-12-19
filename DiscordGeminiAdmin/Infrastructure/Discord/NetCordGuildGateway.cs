@@ -18,6 +18,11 @@ internal sealed class NetCordGuildGateway(
         Permissions.Administrator | Permissions.ManageGuild | Permissions.BanUsers |
         Permissions.KickUsers | Permissions.ModerateUsers | Permissions.ManageMessages;
 
+    private const Permissions PrivilegedRolePermissions =
+        Permissions.Administrator | Permissions.ManageGuild | Permissions.ManageRoles |
+        Permissions.ManageChannels | Permissions.BanUsers | Permissions.KickUsers |
+        Permissions.ModerateUsers | Permissions.ManageWebhooks;
+
     public async Task<Result<MemberProfile>> GetMemberProfileAsync(
         GuildId guildId,
         MemberId memberId,
@@ -33,7 +38,9 @@ internal sealed class NetCordGuildGateway(
             var memberRoles = member.RoleIds.Select(id => guild.Roles.GetValueOrDefault(id)).OfType<Role>().ToList();
             var botRoles = bot.RoleIds.Select(id => guild.Roles.GetValueOrDefault(id)).OfType<Role>().ToList();
 
-            var isStaff = memberRoles.Any(r => (r.Permissions & StaffPermissions) != 0);
+            var everyoneRole = guild.Roles.GetValueOrDefault(guild.Id);
+            var isStaff = (everyoneRole is not null && (everyoneRole.Permissions & StaffPermissions) != 0)
+                          || memberRoles.Any(r => (r.Permissions & StaffPermissions) != 0);
             var memberTop = memberRoles.Select(r => r.Position).DefaultIfEmpty().Max();
             var botTop = botRoles.Select(r => r.Position).DefaultIfEmpty().Max();
 
@@ -50,6 +57,42 @@ internal sealed class NetCordGuildGateway(
         }
     }
 
+    public async Task<Result<GuildMemberDetailsDto>> GetMemberDetailsAsync(
+        GuildId guildId,
+        MemberId memberId,
+        CancellationToken ct)
+    {
+        try
+        {
+            var guild = await rest.GetGuildAsync(guildId.Value, cancellationToken: ct);
+            var member = await rest.GetGuildUserAsync(guildId.Value, memberId.Value, cancellationToken: ct);
+            var roles = member.RoleIds
+                .Select(id => guild.Roles.GetValueOrDefault(id))
+                .OfType<Role>()
+                .OrderByDescending(r => r.Position)
+                .ToList();
+
+            var isStaff = guild.OwnerId == memberId.Value || roles.Any(r => (r.Permissions & StaffPermissions) != 0);
+
+            return Result.Ok(new GuildMemberDetailsDto(
+                memberId,
+                member.Username,
+                member.Nickname ?? member.GlobalName,
+                member.IsBot,
+                guild.OwnerId == memberId.Value,
+                isStaff,
+                member.CreatedAt,
+                member.JoinedAt,
+                member.TimeOutUntil,
+                roles.Select(r => r.Name).ToList()));
+        }
+        catch (RestException ex)
+        {
+            logger.LogWarning(ex, "Не удалось загрузить информацию об участнике {MemberId}", memberId.Value);
+            return Result.Fail($"Не удалось получить карточку участника: {ex.Message}");
+        }
+    }
+
     public async Task<Result> BanAsync(GuildId guildId, MemberId memberId, string reason, CancellationToken ct)
     {
         try
@@ -58,7 +101,7 @@ internal sealed class NetCordGuildGateway(
                 guildId.Value,
                 memberId.Value,
                 0,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -76,7 +119,7 @@ internal sealed class NetCordGuildGateway(
             await rest.UnbanGuildUserAsync(
                 guildId.Value,
                 memberId.Value,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -94,7 +137,7 @@ internal sealed class NetCordGuildGateway(
             await rest.KickGuildUserAsync(
                 guildId.Value,
                 memberId.Value,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -119,7 +162,7 @@ internal sealed class NetCordGuildGateway(
                 guildId.Value,
                 memberId.Value,
                 opts => opts.TimeOutUntil = until,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -142,7 +185,7 @@ internal sealed class NetCordGuildGateway(
                 guildId.Value,
                 memberId.Value,
                 opts => opts.TimeOutUntil = null,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -162,26 +205,28 @@ internal sealed class NetCordGuildGateway(
     {
         try
         {
-            var cutoff = timeProvider.GetUtcNow().AddDays(-14);
-            var idsToDelete = new List<ulong>(count);
+            var clampedCount = Math.Clamp(count, 1, 100);
+            var cutoff = timeProvider.GetUtcNow().AddDays(-14).AddMinutes(1);
+            var idsToDelete = new List<ulong>(clampedCount);
+            var scanned = 0;
 
             await foreach (var msg in rest.GetMessagesAsync(channelId.Value).WithCancellation(ct))
             {
-                if (msg.CreatedAt < cutoff)
+                if (msg.CreatedAt < cutoff || ++scanned > 300)
                     break;
 
                 if (authorFilter is not null && msg.Author.Id != authorFilter.Value.Value)
                     continue;
 
                 idsToDelete.Add(msg.Id);
-                if (idsToDelete.Count >= count)
+                if (idsToDelete.Count >= clampedCount)
                     break;
             }
 
             if (idsToDelete.Count == 0)
                 return Result.Ok(0);
 
-            var props = new RestRequestProperties { AuditLogReason = reason };
+            var props = AuditReason(reason);
             if (idsToDelete.Count == 1)
             {
                 await rest.DeleteMessageAsync(channelId.Value, idsToDelete[0], props, ct);
@@ -208,10 +253,11 @@ internal sealed class NetCordGuildGateway(
     {
         try
         {
+            var clamped = Math.Clamp(seconds, 0, 21600);
             await rest.ModifyGuildChannelAsync(
                 channelId.Value,
-                opts => opts.Slowmode = seconds,
-                new RestRequestProperties { AuditLogReason = reason },
+                opts => opts.Slowmode = clamped,
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -231,29 +277,53 @@ internal sealed class NetCordGuildGateway(
     {
         try
         {
+            Permissions existingAllowed = default;
+            Permissions existingDenied = default;
+
+            var channel = await rest.GetChannelAsync(channelId.Value, cancellationToken: ct);
+            if (channel is TextGuildChannel textChannel
+                && textChannel.PermissionOverwrites.TryGetValue(guildId.Value, out var existingOverwrite))
+            {
+                existingAllowed = existingOverwrite.Allowed;
+                existingDenied = existingOverwrite.Denied;
+            }
+
+            var nextAllowed = locked
+                ? existingAllowed & ~Permissions.SendMessages
+                : existingAllowed;
+            var nextDenied = locked
+                ? existingDenied | Permissions.SendMessages
+                : existingDenied & ~Permissions.SendMessages;
+
             var overwrite = new PermissionOverwriteProperties(guildId.Value, PermissionOverwriteType.Role)
             {
-                Denied = locked ? Permissions.SendMessages : default
+                Allowed = nextAllowed,
+                Denied = nextDenied
             };
 
             await rest.ModifyGuildChannelPermissionsAsync(
                 channelId.Value,
                 overwrite,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
 
+            var safeReason = Truncate(reason, 1500);
             var embed = new EmbedProperties
             {
                 Title = locked ? "🔒 Канал временно закрыт" : "🔓 Канал снова открыт",
                 Description = locked
-                    ? $"Отправка сообщений временно приостановлена модератором.\n**Причина:** {reason}"
-                    : $"Ограничение на отправку сообщений снято.\n**Комментарий:** {reason}",
+                    ? $"Отправка сообщений временно приостановлена модератором.\n**Причина:** {safeReason}"
+                    : $"Ограничение на отправку сообщений снято.\n**Комментарий:** {safeReason}",
                 Color = new Color(locked ? 0xE74C3C : 0x2ECC71)
             };
 
             await rest.SendMessageAsync(
                 channelId.Value,
-                new MessageProperties { Embeds = [embed] },
+                new MessageProperties
+                {
+                    Embeds = [embed],
+                    AllowedMentions = AllowedMentionsProperties.None
+                },
                 cancellationToken: ct);
 
             return Result.Ok();
@@ -270,15 +340,20 @@ internal sealed class NetCordGuildGateway(
         MemberId memberId,
         ulong roleId,
         string reason,
-        CancellationToken ct)
+        CancellationToken ct,
+        MemberId? moderatorId = null)
     {
         try
         {
+            var hierarchyCheck = await ValidateRoleAssignmentSafetyAsync(guildId, roleId, moderatorId, ct);
+            if (hierarchyCheck.IsFailed)
+                return hierarchyCheck;
+
             await rest.AddGuildUserRoleAsync(
                 guildId.Value,
                 memberId.Value,
                 roleId,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -294,15 +369,20 @@ internal sealed class NetCordGuildGateway(
         MemberId memberId,
         ulong roleId,
         string reason,
-        CancellationToken ct)
+        CancellationToken ct,
+        MemberId? moderatorId = null)
     {
         try
         {
+            var hierarchyCheck = await ValidateRoleAssignmentSafetyAsync(guildId, roleId, moderatorId, ct);
+            if (hierarchyCheck.IsFailed)
+                return hierarchyCheck;
+
             await rest.RemoveGuildUserRoleAsync(
                 guildId.Value,
                 memberId.Value,
                 roleId,
-                new RestRequestProperties { AuditLogReason = reason },
+                AuditReason(reason),
                 ct);
             return Result.Ok();
         }
@@ -333,8 +413,8 @@ internal sealed class NetCordGuildGateway(
 
             var embed = new EmbedProperties
             {
-                Title = $"{icon} {title}",
-                Description = message,
+                Title = Truncate($"{icon} {title}", 250),
+                Description = Truncate(message, 3950),
                 Color = new Color(color),
                 Timestamp = timeProvider.GetUtcNow(),
                 Footer = new EmbedFooterProperties { Text = "Официальное объявление администрации сервера" }
@@ -343,7 +423,10 @@ internal sealed class NetCordGuildGateway(
             var props = new MessageProperties
             {
                 Content = mentionRoleId.HasValue ? $"<@&{mentionRoleId.Value}>" : null,
-                Embeds = [embed]
+                Embeds = [embed],
+                AllowedMentions = mentionRoleId.HasValue
+                    ? new AllowedMentionsProperties { AllowedRoles = [mentionRoleId.Value] }
+                    : AllowedMentionsProperties.None
             };
 
             await rest.SendMessageAsync(channelId.Value, props, cancellationToken: ct);
@@ -367,13 +450,20 @@ internal sealed class NetCordGuildGateway(
     {
         try
         {
+            var cleanName = Truncate(name.Trim(), 95);
+            if (string.IsNullOrWhiteSpace(cleanName))
+                return Result.Fail("Название канала не может быть пустым.");
+
+            var auditProps = AuditReason(reason);
             ulong? parentId = null;
+
             if (!string.IsNullOrWhiteSpace(categoryName))
             {
+                var cleanCat = Truncate(categoryName.Trim(), 95);
                 var channels = await rest.GetGuildChannelsAsync(guildId.Value, cancellationToken: ct);
                 var existingCat = channels
                     .OfType<CategoryGuildChannel>()
-                    .FirstOrDefault(c => string.Equals(c.Name, categoryName.Trim(), StringComparison.OrdinalIgnoreCase));
+                    .FirstOrDefault(c => string.Equals(c.Name, cleanCat, StringComparison.OrdinalIgnoreCase));
 
                 if (existingCat is not null)
                 {
@@ -383,8 +473,8 @@ internal sealed class NetCordGuildGateway(
                 {
                     var createdCat = await rest.CreateGuildChannelAsync(
                         guildId.Value,
-                        new GuildChannelProperties(categoryName.Trim(), ChannelType.CategoryChannel),
-                        new RestRequestProperties { AuditLogReason = reason },
+                        new GuildChannelProperties(cleanCat, ChannelType.CategoryChannel),
+                        auditProps,
                         ct);
                     parentId = createdCat.Id;
                 }
@@ -392,7 +482,7 @@ internal sealed class NetCordGuildGateway(
 
             var topicText = isVoice ? null : FormatChannelTopic(topic, reason);
             var props = new GuildChannelProperties(
-                name.Trim(),
+                cleanName,
                 isVoice ? ChannelType.VoiceGuildChannel : ChannelType.TextGuildChannel)
             {
                 ParentId = parentId,
@@ -402,14 +492,14 @@ internal sealed class NetCordGuildGateway(
             var created = await rest.CreateGuildChannelAsync(
                 guildId.Value,
                 props,
-                new RestRequestProperties { AuditLogReason = reason },
+                auditProps,
                 ct);
 
             if (!isVoice)
             {
                 await SendChannelDescriptionCardAsync(
                     created.Id,
-                    name.Trim(),
+                    cleanName,
                     categoryName,
                     topic,
                     reason,
@@ -430,25 +520,51 @@ internal sealed class NetCordGuildGateway(
         string roleName,
         MemberId? assignToMember,
         string reason,
-        CancellationToken ct)
+        CancellationToken ct,
+        MemberId? moderatorId = null)
     {
         try
         {
+            var cleanRoleName = Truncate(roleName.Trim(), 95);
+            if (string.IsNullOrWhiteSpace(cleanRoleName))
+                return Result.Fail("Название роли не может быть пустым.");
+
+            var auditProps = AuditReason(reason);
             var guild = await rest.GetGuildAsync(guildId.Value, cancellationToken: ct);
             var existingRole = guild.Roles.Values.FirstOrDefault(
-                r => string.Equals(r.Name, roleName.Trim(), StringComparison.OrdinalIgnoreCase));
+                r => r.Id != guild.Id && string.Equals(r.Name, cleanRoleName, StringComparison.OrdinalIgnoreCase));
 
             ulong roleId;
             if (existingRole is not null)
             {
+                if (existingRole.Managed)
+                    return Result.Fail("Эта роль управляется интеграцией Discord и не может выдаваться вручную.");
+
+                if ((existingRole.Permissions & PrivilegedRolePermissions) != 0)
+                    return Result.Fail("В целях безопасности команда `/role` не выдаёт привилегированные админ/модераторские роли. Назначьте их вручную в настройках сервера.");
+
+                if (moderatorId is { } modId && modId.Value != guild.OwnerId)
+                {
+                    var modMember = await rest.GetGuildUserAsync(guildId.Value, modId.Value, cancellationToken: ct);
+                    var modTop = modMember.RoleIds
+                        .Select(id => guild.Roles.GetValueOrDefault(id))
+                        .OfType<Role>()
+                        .Select(r => r.Position)
+                        .DefaultIfEmpty()
+                        .Max();
+
+                    if (existingRole.Position.CompareTo(modTop) >= 0)
+                        return Result.Fail("Нельзя управлять ролью, которая находится выше или наравне с вашей собственной ролью.");
+                }
+
                 roleId = existingRole.Id;
             }
             else
             {
                 var created = await rest.CreateGuildRoleAsync(
                     guildId.Value,
-                    new RoleProperties { Name = roleName.Trim(), Mentionable = true },
-                    new RestRequestProperties { AuditLogReason = reason },
+                    new RoleProperties { Name = cleanRoleName, Mentionable = false },
+                    auditProps,
                     ct);
                 roleId = created.Id;
             }
@@ -459,7 +575,7 @@ internal sealed class NetCordGuildGateway(
                     guildId.Value,
                     assignToMember.Value.Value,
                     roleId,
-                    new RestRequestProperties { AuditLogReason = reason },
+                    auditProps,
                     ct);
             }
 
@@ -486,7 +602,8 @@ internal sealed class NetCordGuildGateway(
             {
                 if (!string.IsNullOrWhiteSpace(msg.Content))
                 {
-                    messages.Add($"[{msg.CreatedAt:dd.MM HH:mm}] @{msg.Author.Username}: {msg.Content}");
+                    var content = msg.Content.Length > 400 ? msg.Content[..400] + "..." : msg.Content;
+                    messages.Add($"[{msg.CreatedAt:dd.MM HH:mm}] @{msg.Author.Username}: {content}");
                 }
                 else if (msg.Embeds.Count > 0 && !string.IsNullOrWhiteSpace(msg.Embeds[0].Title))
                 {
@@ -570,7 +687,7 @@ internal sealed class NetCordGuildGateway(
         try
         {
             var removedCount = 0;
-            var auditProps = new RestRequestProperties { AuditLogReason = "Полный сброс и пересборка сервера (/reset-setup)" };
+            var auditProps = AuditReason("Полный сброс и пересборка сервера (/reset-setup)");
             var channels = (await rest.GetGuildChannelsAsync(guildId.Value, cancellationToken: ct)).ToList();
 
             foreach (var ch in channels.Where(c => c is not CategoryGuildChannel && c.Id != keepChannelId?.Value))
@@ -629,7 +746,7 @@ internal sealed class NetCordGuildGateway(
                          r.Id != guild.Id
                          && !r.Managed
                          && r.Position.CompareTo(botTopPosition) < 0
-                         && (r.Permissions & Permissions.Administrator) == 0))
+                         && (r.Permissions & StaffPermissions) == 0))
             {
                 try
                 {
@@ -671,8 +788,8 @@ internal sealed class NetCordGuildGateway(
 
             foreach (var step in changes)
             {
-                var auditProps = new RestRequestProperties { AuditLogReason = step.Rationale };
-                var targetName = step.TargetName.Trim();
+                var auditProps = AuditReason(step.Rationale);
+                var targetName = Truncate(step.TargetName.Trim(), 95);
                 if (string.IsNullOrWhiteSpace(targetName))
                     continue;
 
@@ -699,7 +816,7 @@ internal sealed class NetCordGuildGateway(
 
                         if (!string.IsNullOrWhiteSpace(step.ParentCategory))
                         {
-                            var catName = step.ParentCategory.Trim();
+                            var catName = Truncate(step.ParentCategory.Trim(), 95);
                             if (!categoriesByName.TryGetValue(catName, out var existingCatId))
                             {
                                 var createdCat = await rest.CreateGuildChannelAsync(
@@ -811,9 +928,10 @@ internal sealed class NetCordGuildGateway(
                             c => string.Equals(c.Name, targetName, StringComparison.OrdinalIgnoreCase));
                         if (target is not null && !string.IsNullOrWhiteSpace(step.NewNameOrTopic))
                         {
+                            var newName = Truncate(step.NewNameOrTopic.Trim(), 95);
                             await rest.ModifyGuildChannelAsync(
                                 target.Id,
-                                opts => opts.Name = step.NewNameOrTopic,
+                                opts => opts.Name = newName,
                                 auditProps,
                                 ct);
                         }
@@ -825,7 +943,7 @@ internal sealed class NetCordGuildGateway(
                         {
                             await rest.CreateGuildRoleAsync(
                                 guildId.Value,
-                                new RoleProperties { Name = targetName, Mentionable = true },
+                                new RoleProperties { Name = targetName, Mentionable = false },
                                 auditProps,
                                 ct);
                             existingRoleNames.Add(targetName);
@@ -842,6 +960,260 @@ internal sealed class NetCordGuildGateway(
             logger.LogWarning(ex, "Ошибка применения плана структуры для гильдии {GuildId}", guildId.Value);
             return Result.Fail($"Discord отклонил одно из изменений структуры: {ex.Message}");
         }
+    }
+
+    public async Task<Result<ChannelId>> EnsureModChannelAsync(GuildId guildId, CancellationToken ct)
+    {
+        try
+        {
+            var channels = await rest.GetGuildChannelsAsync(guildId.Value, cancellationToken: ct);
+            var existing = channels.OfType<TextGuildChannel>().FirstOrDefault(c =>
+                string.Equals(c.Name, "модерация-ии", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c.Name, "mod-log", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(c.Name, "аудит-модерации", StringComparison.OrdinalIgnoreCase));
+
+            if (existing is not null)
+                return Result.Ok(ChannelId.From(existing.Id));
+
+            var self = await rest.GetCurrentUserAsync(cancellationToken: ct);
+            var props = new GuildChannelProperties("модерация-ии", ChannelType.TextGuildChannel)
+            {
+                Topic = "🛡️ Закрытый журнал ИИ-модератора: часовые дайджесты, кейсы и аудит действий",
+                PermissionOverwrites =
+                [
+                    new PermissionOverwriteProperties(guildId.Value, PermissionOverwriteType.Role)
+                    {
+                        Denied = Permissions.ViewChannel
+                    },
+                    new PermissionOverwriteProperties(self.Id, PermissionOverwriteType.User)
+                    {
+                        Allowed = Permissions.ViewChannel | Permissions.SendMessages | Permissions.EmbedLinks | Permissions.ReadMessageHistory
+                    }
+                ]
+            };
+
+            var created = await rest.CreateGuildChannelAsync(
+                guildId.Value,
+                props,
+                AuditReason("Создание закрытого канала отчётов ИИ-модератора"),
+                ct);
+
+            return Result.Ok(ChannelId.From(created.Id));
+        }
+        catch (RestException ex)
+        {
+            logger.LogWarning(ex, "Не удалось создать закрытый мод-канал в гильдии {GuildId}", guildId.Value);
+            return Result.Fail($"Не удалось создать закрытый канал модерации: {ex.Message}");
+        }
+    }
+
+    public async Task<Result<ChannelId>> EnsureNewsChannelAsync(
+        GuildId guildId,
+        string? channelName,
+        string? categoryName,
+        CancellationToken ct)
+    {
+        try
+        {
+            var targetName = string.IsNullOrWhiteSpace(channelName) ? "новости" : Truncate(NormalizeChannelName(channelName), 95);
+            var channels = await rest.GetGuildChannelsAsync(guildId.Value, cancellationToken: ct);
+
+            var exactExisting = channels.OfType<TextGuildChannel>().FirstOrDefault(c =>
+                string.Equals(c.Name, targetName, StringComparison.OrdinalIgnoreCase));
+
+            if (exactExisting is not null)
+                return Result.Ok(ChannelId.From(exactExisting.Id));
+
+            if (string.IsNullOrWhiteSpace(channelName))
+            {
+                var publicNews = channels.OfType<TextGuildChannel>().FirstOrDefault(c =>
+                    (!c.PermissionOverwrites.TryGetValue(guildId.Value, out var ow) || (ow.Denied & Permissions.ViewChannel) == 0)
+                    && (c.Name.Contains("новост", StringComparison.OrdinalIgnoreCase)
+                        || c.Name.Contains("news", StringComparison.OrdinalIgnoreCase)
+                        || c.Name.Contains("дайджест", StringComparison.OrdinalIgnoreCase)));
+
+                if (publicNews is not null)
+                    return Result.Ok(ChannelId.From(publicNews.Id));
+            }
+
+            ulong? categoryId = null;
+            var targetCatName = Truncate(string.IsNullOrWhiteSpace(categoryName) ? "📰 ИНФО И НОВОСТИ" : categoryName.Trim(), 95);
+            var existingCat = channels.OfType<CategoryGuildChannel>().FirstOrDefault(c =>
+                string.Equals(c.Name, targetCatName, StringComparison.OrdinalIgnoreCase)
+                || c.Name.Contains("новост", StringComparison.OrdinalIgnoreCase)
+                || c.Name.Contains("news", StringComparison.OrdinalIgnoreCase)
+                || c.Name.Contains("инфо", StringComparison.OrdinalIgnoreCase));
+
+            if (existingCat is not null)
+            {
+                categoryId = existingCat.Id;
+            }
+            else
+            {
+                var createdCat = await rest.CreateGuildChannelAsync(
+                    guildId.Value,
+                    new GuildChannelProperties(targetCatName, ChannelType.CategoryChannel),
+                    AuditReason("Создание категории для новостей сервера"),
+                    ct);
+                categoryId = createdCat.Id;
+            }
+
+            var channelProps = new GuildChannelProperties(targetName, ChannelType.TextGuildChannel)
+            {
+                ParentId = categoryId,
+                Topic = "📰 Свежие новости IT, технологий, разработки ПО и искусственного интеллекта"
+            };
+
+            var createdChannel = await rest.CreateGuildChannelAsync(
+                guildId.Value,
+                channelProps,
+                AuditReason("Создание канала для новостей и дайджестов"),
+                ct);
+
+            await SendChannelDescriptionCardAsync(
+                createdChannel.Id,
+                createdChannel.Name,
+                targetCatName,
+                "📰 Канал свежих новостей и технологических дайджестов",
+                "Здесь публикуются самые интересные события, релизы и открытия в IT, разработке и технологиях. Под каждой новостью создаётся ветка для обсуждения!",
+                ct);
+
+            return Result.Ok(ChannelId.From(createdChannel.Id));
+        }
+        catch (RestException ex)
+        {
+            logger.LogWarning(ex, "Ошибка при подготовке новостного канала на сервере {GuildId}", guildId.Value);
+            return Result.Fail($"Не удалось подготовить канал новостей: {ex.Message}");
+        }
+    }
+
+    public async Task<Result<NewsPublicationResult>> PublishNewsDigestAsync(
+        GuildId guildId,
+        ChannelId channelId,
+        NewsDigestDto digest,
+        bool createThread,
+        string? customThreadTitle,
+        CancellationToken ct)
+    {
+        try
+        {
+            var title = Truncate(digest.Headline, 250);
+            var intro = Truncate(digest.Introduction, 900);
+            var budget = 5500 - title.Length - intro.Length;
+
+            var fields = new List<EmbedFieldProperties>();
+            foreach (var item in digest.Items.Take(6))
+            {
+                var fieldTitle = Truncate(item.Title, 250);
+                var sourcePart = !string.IsNullOrWhiteSpace(item.SourceUrl) ? $"\n🔗 [Читать источник]({item.SourceUrl})" : string.Empty;
+                var val = Truncate($"{item.Summary}\n\n💡 **Значение:** {item.Significance}{sourcePart}", 1000);
+
+                if (budget - fieldTitle.Length - val.Length < 0)
+                    break;
+
+                budget -= fieldTitle.Length + val.Length;
+                fields.Add(new EmbedFieldProperties
+                {
+                    Name = fieldTitle,
+                    Value = val,
+                    Inline = false
+                });
+            }
+
+            var embed = new EmbedProperties
+            {
+                Title = title,
+                Description = intro,
+                Color = new Color(0x3498DB),
+                Timestamp = timeProvider.GetUtcNow(),
+                Fields = fields,
+                Footer = new EmbedFooterProperties
+                {
+                    Text = "💬 Обсуждение в ветке • Code-Guru AI News"
+                }
+            };
+
+            var sent = await rest.SendMessageAsync(
+                channelId.Value,
+                new MessageProperties
+                {
+                    Embeds = [embed],
+                    AllowedMentions = AllowedMentionsProperties.None
+                },
+                cancellationToken: ct);
+
+            ulong? threadId = null;
+            if (createThread)
+            {
+                try
+                {
+                    var threadTitle = !string.IsNullOrWhiteSpace(customThreadTitle)
+                        ? customThreadTitle.Trim()
+                        : $"💬 Обсуждение: {digest.Headline}";
+
+                    threadTitle = Truncate(threadTitle, 95);
+
+                    var thread = await rest.CreateGuildThreadAsync(
+                        channelId.Value,
+                        sent.Id,
+                        new GuildThreadFromMessageProperties(threadTitle),
+                        cancellationToken: ct);
+
+                    threadId = thread.Id;
+
+                    var kickoff = new MessageProperties
+                    {
+                        Content = Truncate($"👋 **Ветка обсуждения новостей открыта!**\n\n> 💭 *{digest.DiscussionQuestion}*\n\nДелитесь вашими мнениями, вопросами и идеями прямо в этой ветке! 👇", 1900),
+                        AllowedMentions = AllowedMentionsProperties.None
+                    };
+                    await rest.SendMessageAsync(thread.Id, kickoff, cancellationToken: ct);
+                }
+                catch (RestException threadEx)
+                {
+                    logger.LogWarning(threadEx, "Не удалось создать ветку обсуждения новостей в канале {ChannelId}", channelId.Value);
+                }
+            }
+
+            return Result.Ok(new NewsPublicationResult(channelId, sent.Id, threadId));
+        }
+        catch (RestException ex)
+        {
+            logger.LogWarning(ex, "Ошибка публикации новостей в канал {ChannelId}", channelId.Value);
+            return Result.Fail($"Ошибка отправки новостей в Discord: {ex.Message}");
+        }
+    }
+
+    private async Task<Result> ValidateRoleAssignmentSafetyAsync(
+        GuildId guildId,
+        ulong roleId,
+        MemberId? moderatorId,
+        CancellationToken ct)
+    {
+        var guild = await rest.GetGuildAsync(guildId.Value, cancellationToken: ct);
+        if (!guild.Roles.TryGetValue(roleId, out var role))
+            return Result.Fail("Указанная роль не найдена на сервере.");
+
+        if (role.Id == guild.Id || role.Managed)
+            return Result.Fail("Эту системную роль нельзя назначать или снимать через бота.");
+
+        if ((role.Permissions & Permissions.Administrator) != 0 && moderatorId?.Value != guild.OwnerId)
+            return Result.Fail("Роли с правом Administrator может назначать только владелец сервера.");
+
+        if (moderatorId is { } modId && modId.Value != guild.OwnerId)
+        {
+            var modMember = await rest.GetGuildUserAsync(guildId.Value, modId.Value, cancellationToken: ct);
+            var modTop = modMember.RoleIds
+                .Select(id => guild.Roles.GetValueOrDefault(id))
+                .OfType<Role>()
+                .Select(r => r.Position)
+                .DefaultIfEmpty()
+                .Max();
+
+            if (role.Position.CompareTo(modTop) >= 0)
+                return Result.Fail("Нельзя управлять ролью, которая находится выше или наравне с вашей собственной ролью.");
+        }
+
+        return Result.Ok();
     }
 
     private async Task SendChannelDescriptionCardAsync(
@@ -878,17 +1250,14 @@ internal sealed class NetCordGuildGateway(
                 bodyText += $"\n\n> 💡 **Назначение канала:** {rationale.Trim()}";
             }
 
-            if (bodyText.Length > 3800)
-                bodyText = bodyText[..3800] + "...";
-
             var footerText = !string.IsNullOrWhiteSpace(categoryName)
-                ? $"Раздел: {categoryName.Trim()} • Настроено Code-Guru AI"
+                ? $"Раздел: {Truncate(categoryName.Trim(), 80)} • Настроено Code-Guru AI"
                 : "Настроено Code-Guru AI";
 
             var embed = new EmbedProperties
             {
-                Title = $"{icon} Добро пожаловать в #{channelName}",
-                Description = bodyText,
+                Title = Truncate($"{icon} Добро пожаловать в #{channelName}", 250),
+                Description = Truncate(bodyText, 3800),
                 Color = new Color(color),
                 Timestamp = timeProvider.GetUtcNow(),
                 Footer = new EmbedFooterProperties { Text = footerText }
@@ -896,7 +1265,11 @@ internal sealed class NetCordGuildGateway(
 
             await rest.SendMessageAsync(
                 channelId,
-                new MessageProperties { Embeds = [embed] },
+                new MessageProperties
+                {
+                    Embeds = [embed],
+                    AllowedMentions = AllowedMentionsProperties.None
+                },
                 cancellationToken: ct);
         }
         catch (RestException ex)
@@ -905,163 +1278,8 @@ internal sealed class NetCordGuildGateway(
         }
     }
 
-    public async Task<Result<ChannelId>> EnsureNewsChannelAsync(
-        GuildId guildId,
-        string? channelName,
-        string? categoryName,
-        CancellationToken ct)
-    {
-        try
-        {
-            var targetName = string.IsNullOrWhiteSpace(channelName) ? "новости" : NormalizeChannelName(channelName);
-            var channels = await rest.GetGuildChannelsAsync(guildId.Value, cancellationToken: ct);
-
-            var existing = channels.OfType<TextGuildChannel>().FirstOrDefault(c =>
-                string.Equals(c.Name, targetName, StringComparison.OrdinalIgnoreCase)
-                || c.Name.Contains("новост", StringComparison.OrdinalIgnoreCase)
-                || c.Name.Contains("news", StringComparison.OrdinalIgnoreCase)
-                || c.Name.Contains("дайджест", StringComparison.OrdinalIgnoreCase));
-
-            if (existing is not null)
-                return Result.Ok(ChannelId.From(existing.Id));
-
-            ulong? categoryId = null;
-            var targetCatName = string.IsNullOrWhiteSpace(categoryName) ? "📰 ИНФО И НОВОСТИ" : categoryName.Trim();
-            var existingCat = channels.OfType<CategoryGuildChannel>().FirstOrDefault(c =>
-                string.Equals(c.Name, targetCatName, StringComparison.OrdinalIgnoreCase)
-                || c.Name.Contains("новост", StringComparison.OrdinalIgnoreCase)
-                || c.Name.Contains("news", StringComparison.OrdinalIgnoreCase)
-                || c.Name.Contains("инфо", StringComparison.OrdinalIgnoreCase));
-
-            if (existingCat is not null)
-            {
-                categoryId = existingCat.Id;
-            }
-            else
-            {
-                var catProps = new GuildChannelProperties(targetCatName, ChannelType.CategoryChannel);
-                var createdCat = await rest.CreateGuildChannelAsync(
-                    guildId.Value,
-                    catProps,
-                    new RestRequestProperties { AuditLogReason = "Создание категории для новостей сервера" },
-                    ct);
-                categoryId = createdCat.Id;
-            }
-
-            var channelProps = new GuildChannelProperties(targetName, ChannelType.TextGuildChannel)
-            {
-                ParentId = categoryId,
-                Topic = "📰 Свежие новости IT, технологий, разработки ПО и искусственного интеллекта"
-            };
-
-            var createdChannel = await rest.CreateGuildChannelAsync(
-                guildId.Value,
-                channelProps,
-                new RestRequestProperties { AuditLogReason = "Создание канала для новостей и дайджестов" },
-                ct);
-
-            await SendChannelDescriptionCardAsync(
-                createdChannel.Id,
-                createdChannel.Name,
-                targetCatName,
-                "📰 Канал свежих новостей и технологических дайджестов",
-                "Здесь бот и модераторы публикуют самые интересные события, апдейты и открытия в IT, разработке и технологиях. Под каждой новостью автоматически создаётся ветка для обсуждения!",
-                ct);
-
-            return Result.Ok(ChannelId.From(createdChannel.Id));
-        }
-        catch (RestException ex)
-        {
-            logger.LogWarning(ex, "Ошибка при подготовке новостного канала на сервере {GuildId}", guildId.Value);
-            return Result.Fail($"Не удалось подготовить канал новостей: {ex.Message}");
-        }
-    }
-
-    public async Task<Result<NewsPublicationResult>> PublishNewsDigestAsync(
-        GuildId guildId,
-        ChannelId channelId,
-        NewsDigestDto digest,
-        bool createThread,
-        string? customThreadTitle,
-        CancellationToken ct)
-    {
-        try
-        {
-            var embed = new EmbedProperties
-            {
-                Title = digest.Headline.Length > 250 ? digest.Headline[..247] + "..." : digest.Headline,
-                Description = digest.Introduction,
-                Color = new Color(0x3498DB),
-                Timestamp = timeProvider.GetUtcNow(),
-                Footer = new EmbedFooterProperties
-                {
-                    Text = $"💬 Обсуждение в ветке • Code-Guru AI News"
-                }
-            };
-
-            var fields = new List<EmbedFieldProperties>();
-            foreach (var item in digest.Items.Take(10))
-            {
-                var fieldTitle = item.Title.Length > 250 ? item.Title[..247] + "..." : item.Title;
-                var sourcePart = !string.IsNullOrWhiteSpace(item.SourceUrl) ? $"\n🔗 [Читать источник]({item.SourceUrl})" : string.Empty;
-                var val = $"{item.Summary}\n\n💡 **Значение:** {item.Significance}{sourcePart}";
-                if (val.Length > 1024)
-                    val = val[..1020] + "...";
-
-                fields.Add(new EmbedFieldProperties
-                {
-                    Name = fieldTitle,
-                    Value = val,
-                    Inline = false
-                });
-            }
-            embed.Fields = fields;
-
-            var sent = await rest.SendMessageAsync(
-                channelId.Value,
-                new MessageProperties { Embeds = [embed] },
-                cancellationToken: ct);
-
-            ulong? threadId = null;
-            if (createThread)
-            {
-                try
-                {
-                    var threadTitle = !string.IsNullOrWhiteSpace(customThreadTitle)
-                        ? customThreadTitle.Trim()
-                        : $"💬 Обсуждение: {digest.Headline}";
-
-                    if (threadTitle.Length > 95)
-                        threadTitle = threadTitle[..92] + "...";
-
-                    var thread = await rest.CreateGuildThreadAsync(
-                        channelId.Value,
-                        sent.Id,
-                        new GuildThreadFromMessageProperties(threadTitle),
-                        cancellationToken: ct);
-
-                    threadId = thread.Id;
-
-                    var kickoff = new MessageProperties
-                    {
-                        Content = $"👋 **Ветка обсуждения новостей открыта!**\n\n> 💭 *{digest.DiscussionQuestion}*\n\nДелитесь вашими мнениями, вопросами и интересными мыслями прямо в этой ветке! 👇"
-                    };
-                    await rest.SendMessageAsync(thread.Id, kickoff, cancellationToken: ct);
-                }
-                catch (RestException threadEx)
-                {
-                    logger.LogWarning(threadEx, "Не удалось создать ветку обсуждения новостей в канале {ChannelId}", channelId.Value);
-                }
-            }
-
-            return Result.Ok(new NewsPublicationResult(channelId, sent.Id, threadId));
-        }
-        catch (RestException ex)
-        {
-            logger.LogWarning(ex, "Ошибка публикации новостей в канал {ChannelId}", channelId.Value);
-            return Result.Fail($"Ошибка отправки новостей в Discord: {ex.Message}");
-        }
-    }
+    private static RestRequestProperties AuditReason(string? reason) =>
+        new() { AuditLogReason = Truncate(string.IsNullOrWhiteSpace(reason) ? "DiscordGeminiAdmin action" : reason.Trim(), 500) };
 
     private static string? FormatChannelTopic(string? topic, string? fallbackRationale)
     {
@@ -1069,9 +1287,19 @@ internal sealed class NetCordGuildGateway(
         if (string.IsNullOrWhiteSpace(raw))
             return null;
 
-        return raw.Length > 950 ? raw[..950] + "..." : raw;
+        return Truncate(raw, 950);
     }
 
     private static string NormalizeChannelName(string name) =>
         name.Trim().Replace(' ', '-').ToLowerInvariant();
+
+    private static string Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        return value.Length <= maxLength
+            ? value
+            : value[..(maxLength - 3)] + "...";
+    }
 }

@@ -19,6 +19,7 @@ public sealed record AdminWarnMember(GuildId GuildId, MemberId TargetId, MemberI
 
 public sealed record MemberHistoryReport(
     MemberProfile? Profile,
+    GuildMemberDetailsDto? Details,
     IReadOnlyList<ModerationCase> Cases);
 
 public sealed record GetMemberHistory(GuildId GuildId, MemberId TargetId);
@@ -44,10 +45,12 @@ public sealed class AdminModerationUseCase(
     public async Task<Result<Guid>> Handle(AdminBanMember command, CancellationToken ct)
     {
         var profileRes = await guildGateway.GetMemberProfileAsync(command.GuildId, command.TargetId, ct);
-        if (profileRes.IsSuccess && profileRes.Value.IsProtected)
+        if (profileRes.IsFailed)
+            return profileRes.ToResult<Guid>();
+        if (profileRes.Value.IsProtected)
             return Result.Fail(ModerationErrors.ProtectedMember);
 
-        var reason = string.IsNullOrWhiteSpace(command.Reason) ? "Ручной бан администратором" : command.Reason.Trim();
+        var reason = SanitizeReason(command.Reason, "Ручной бан администратором");
         var banRes = await guildGateway.BanAsync(command.GuildId, command.TargetId, reason, ct);
         if (banRes.IsFailed)
             return banRes.ToResult<Guid>();
@@ -79,7 +82,7 @@ public sealed class AdminModerationUseCase(
 
     public async Task<Result> Handle(AdminUnbanMember command, CancellationToken ct)
     {
-        var reason = string.IsNullOrWhiteSpace(command.Reason) ? "Разбан администратором" : command.Reason.Trim();
+        var reason = SanitizeReason(command.Reason, "Разбан администратором");
         var unbanRes = await guildGateway.UnbanAsync(command.GuildId, command.TargetId, reason, ct);
         if (unbanRes.IsFailed)
             return unbanRes;
@@ -100,10 +103,12 @@ public sealed class AdminModerationUseCase(
     public async Task<Result<Guid>> Handle(AdminKickMember command, CancellationToken ct)
     {
         var profileRes = await guildGateway.GetMemberProfileAsync(command.GuildId, command.TargetId, ct);
-        if (profileRes.IsSuccess && profileRes.Value.IsProtected)
+        if (profileRes.IsFailed)
+            return profileRes.ToResult<Guid>();
+        if (profileRes.Value.IsProtected)
             return Result.Fail(ModerationErrors.ProtectedMember);
 
-        var reason = string.IsNullOrWhiteSpace(command.Reason) ? "Ручной кик администратором" : command.Reason.Trim();
+        var reason = SanitizeReason(command.Reason, "Ручной кик администратором");
         var kickRes = await guildGateway.KickAsync(command.GuildId, command.TargetId, reason, ct);
         if (kickRes.IsFailed)
             return kickRes.ToResult<Guid>();
@@ -136,11 +141,13 @@ public sealed class AdminModerationUseCase(
     public async Task<Result<Guid>> Handle(AdminTimeoutMember command, CancellationToken ct)
     {
         var profileRes = await guildGateway.GetMemberProfileAsync(command.GuildId, command.TargetId, ct);
-        if (profileRes.IsSuccess && profileRes.Value.IsProtected)
+        if (profileRes.IsFailed)
+            return profileRes.ToResult<Guid>();
+        if (profileRes.Value.IsProtected)
             return Result.Fail(ModerationErrors.ProtectedMember);
 
         var minutes = Math.Clamp(command.Minutes, 1, 40320);
-        var reason = string.IsNullOrWhiteSpace(command.Reason) ? $"Таймаут на {minutes} мин." : command.Reason.Trim();
+        var reason = SanitizeReason(command.Reason, $"Таймаут на {minutes} мин.", maxLength: 940);
         var timeoutRes = await guildGateway.TimeoutAsync(
             command.GuildId,
             command.TargetId,
@@ -178,7 +185,7 @@ public sealed class AdminModerationUseCase(
 
     public async Task<Result> Handle(AdminUntimeoutMember command, CancellationToken ct)
     {
-        var reason = string.IsNullOrWhiteSpace(command.Reason) ? "Снятие таймаута администратором" : command.Reason.Trim();
+        var reason = SanitizeReason(command.Reason, "Снятие таймаута администратором");
         var res = await guildGateway.RemoveTimeoutAsync(command.GuildId, command.TargetId, reason, ct);
         if (res.IsFailed)
             return res;
@@ -198,7 +205,7 @@ public sealed class AdminModerationUseCase(
 
     public async Task<Result<(Guid CaseId, int TotalCases)>> Handle(AdminWarnMember command, CancellationToken ct)
     {
-        var reason = string.IsNullOrWhiteSpace(command.Reason) ? "Предупреждение от модератора" : command.Reason.Trim();
+        var reason = SanitizeReason(command.Reason, "Предупреждение от модератора", maxLength: 950);
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var ruleRef = !string.IsNullOrWhiteSpace(command.RuleCode) && RuleReference.TryFrom(command.RuleCode.Trim(), out var parsedRule)
             ? parsedRule
@@ -211,6 +218,7 @@ public sealed class AdminModerationUseCase(
             1);
 
         var modCase = ModerationCase.Open(command.GuildId, command.TargetId, assessment, now);
+        modCase.Warn(now);
         cases.Add(modCase);
         await unitOfWork.SaveAsync(ct);
 
@@ -232,9 +240,11 @@ public sealed class AdminModerationUseCase(
     public async Task<Result<MemberHistoryReport>> Handle(GetMemberHistory query, CancellationToken ct)
     {
         var profileRes = await guildGateway.GetMemberProfileAsync(query.GuildId, query.TargetId, ct);
+        var detailsRes = await guildGateway.GetMemberDetailsAsync(query.GuildId, query.TargetId, ct);
         var history = await cases.GetByMemberAsync(query.GuildId, query.TargetId, 15, ct);
         return Result.Ok(new MemberHistoryReport(
-            profileRes.IsSuccess ? profileRes.Value : null,
+            profileRes is { IsSuccess: true } ? profileRes.Value : null,
+            detailsRes is { IsSuccess: true } ? detailsRes.Value : null,
             history));
     }
 
@@ -253,9 +263,15 @@ public sealed class AdminModerationUseCase(
 
         return Result.Ok(new GuildDashboardReport(
             profile,
-            structureRes.IsSuccess ? structureRes.Value : null,
+            structureRes is { IsSuccess: true } ? structureRes.Value : null,
             rules.Count,
             recentCases));
+    }
+
+    private static string SanitizeReason(string? raw, string fallback, int maxLength = 980)
+    {
+        var text = string.IsNullOrWhiteSpace(raw) ? fallback : raw.Trim();
+        return text.Length > maxLength ? text[..maxLength] : text;
     }
 
     private async Task NotifyIfConfiguredAsync(

@@ -1,167 +1,172 @@
-using Lavalink4NET;
-using Lavalink4NET.Players;
-using Lavalink4NET.Players.Queued;
+using DiscordGeminiAdmin.Application.Dependencies.Audio;
+using DiscordGeminiAdmin.Application.UseCases.Music;
+using DiscordGeminiAdmin.SharedKernel;
+using FluentResults;
 using NetCord;
 using NetCord.Rest;
 using NetCord.Services.ComponentInteractions;
+using Wolverine;
 
 namespace DiscordGeminiAdmin.Presentation.Discord.Components;
 
 /// <summary>
-/// Интерактивные кнопки управления плеером прямо под сообщением с треком.
+/// Интерактивные кнопки управления плеером под карточкой воспроизведения.
+/// Доступны всем слушателям в том же голосовом канале (а также модераторам сервера).
 /// </summary>
-public sealed class MusicControlButtons(IAudioService audioService)
+public sealed class MusicControlButtons(IMessageBus bus)
     : ComponentInteractionModule<ButtonInteractionContext>
 {
-    private async ValueTask<bool> EnsureAccessAsync()
+    private async ValueTask<(GuildId? GuildId, ulong? VoiceChannelId, bool IsMod)> ResolveContextAsync(bool ephemeralDefer = true)
     {
         if (Context.Guild is null)
         {
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.ErrorCard("Команда доступна только на сервере.")));
-            return false;
+            await RespondAsync(InteractionCallback.Message(EmbedTheme.ErrorCard("Плеер работает только на сервере.")));
+            return (null, null, false);
         }
 
-        if (!await ModeratorGuard.IsModeratorAsync(Context.User, Context.Guild, Context.Guild.Id, Context.Client.Rest))
-        {
-            await RespondAsync(InteractionCallback.Message(ModeratorGuard.AccessDeniedCard()));
-            return false;
-        }
+        await RespondAsync(InteractionCallback.DeferredMessage(ephemeralDefer ? MessageFlags.Ephemeral : default));
 
-        return true;
+        var isMod = await ModeratorGuard.IsModeratorAsync(Context.User, Context.Guild, Context.Guild.Id, Context.Client.Rest);
+        var voiceChannelId = ModeratorGuard.TryGetUserVoiceChannelId(Context.Guild, Context.User.Id);
+        return (GuildId.From(Context.Guild.Id), voiceChannelId, isMod);
     }
 
     [ComponentInteraction("music-toggle")]
     public async Task TogglePauseAsync()
     {
-        if (!await EnsureAccessAsync())
-            return;
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: false);
+        if (guildId is null) return;
 
-        var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(Context.Guild!.Id);
-        if (player is null || player.CurrentTrack is null)
+        var result = await bus.InvokeAsync<Result<(bool IsPaused, MusicTrackDto Track)>>(
+            new TogglePauseMusic(guildId.Value, vcId, isMod));
+
+        if (result.IsFailed)
         {
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.ErrorCard("Сейчас ничего не играет.")));
+            await FollowupAsync(EmbedTheme.ErrorCard(result, "Управление плеером"));
             return;
         }
 
-        if (player.IsPaused)
-        {
-            await player.ResumeAsync();
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.SuccessCard(
-                "▶️ Воспроизведение возобновлено",
-                $"Трек: **`{player.CurrentTrack.Title}`**")));
-        }
-        else
-        {
-            await player.PauseAsync();
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.Card(
-                "⏸️ Воспроизведение приостановлено",
-                $"Трек: **`{player.CurrentTrack.Title}`**",
-                EmbedTheme.Warning)));
-        }
+        var (isPaused, track) = result.Value;
+        await FollowupAsync(isPaused
+            ? EmbedTheme.Card("⏸️ Пауза", $"Приостановлено: **`{track.Title}`** (@{Context.User.Username})", EmbedTheme.Warning)
+            : EmbedTheme.SuccessCard("▶️ Продолжено", $"Играет: **`{track.Title}`** (@{Context.User.Username})"));
     }
 
     [ComponentInteraction("music-skip")]
     public async Task SkipAsync()
     {
-        if (!await EnsureAccessAsync())
-            return;
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: false);
+        if (guildId is null) return;
 
-        var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(Context.Guild!.Id);
-        if (player is null || player.CurrentTrack is null)
+        var result = await bus.InvokeAsync<Result<(MusicTrackDto Skipped, MusicTrackDto? Next)>>(
+            new SkipMusic(guildId.Value, 1, vcId, isMod));
+
+        if (result.IsFailed)
         {
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.ErrorCard("Сейчас ничего не играет.")));
+            await FollowupAsync(EmbedTheme.ErrorCard(result, "Пропуск трека"));
             return;
         }
 
-        var skipped = player.CurrentTrack.Title;
-        await player.SkipAsync();
+        var nextLabel = result.Value.Next is { } next
+            ? $"▶️ Далее играет: **`{next.Title}`** ({next.Author})"
+            : "_Очередь подошла к концу._";
 
-        var next = player.CurrentTrack?.Title ?? "Очередь пуста";
-        await RespondAsync(InteractionCallback.Message(EmbedTheme.Card(
+        await FollowupAsync(EmbedTheme.Card(
             "⏭️ Трек пропущен",
-            $"Пропущен: **`{skipped}`**\nСейчас играет: **`{next}`**",
-            EmbedTheme.Primary)));
+            $"Пропущен: **`{result.Value.Skipped.Title}`**\n{nextLabel}",
+            EmbedTheme.Primary));
     }
 
     [ComponentInteraction("music-shuffle")]
     public async Task ShuffleAsync()
     {
-        if (!await EnsureAccessAsync())
-            return;
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: false);
+        if (guildId is null) return;
 
-        var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(Context.Guild!.Id);
-        if (player is null || player.Queue.Count == 0)
-        {
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.ErrorCard("В очереди недостаточно треков для перемешивания.")));
-            return;
-        }
+        var result = await bus.InvokeAsync<Result<int>>(new ShuffleMusic(guildId.Value, vcId, isMod));
+        await FollowupAsync(result.IsSuccess
+            ? EmbedTheme.SuccessCard("🔀 Очередь перемешана", $"Перемешано треков: **`{result.Value}`**")
+            : EmbedTheme.ErrorCard(result, "Перемешивание очереди"));
+    }
 
-        await player.Queue.ShuffleAsync();
-        await RespondAsync(InteractionCallback.Message(EmbedTheme.SuccessCard(
-            "🔀 Очередь перемешана",
-            $"Перемешано треков: **`{player.Queue.Count}`**")));
+    [ComponentInteraction("music-repeat")]
+    public async Task RepeatCycleAsync()
+    {
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: false);
+        if (guildId is null) return;
+
+        var result = await bus.InvokeAsync<Result<MusicRepeatMode>>(new CycleMusicRepeat(guildId.Value, vcId, isMod));
+        await FollowupAsync(result.IsSuccess
+            ? EmbedTheme.SuccessCard("🔁 Режим повтора", $"Установлен режим: **`{MusicCardBuilder.FormatRepeatMode(result.Value)}`**")
+            : EmbedTheme.ErrorCard(result, "Режим повтора"));
+    }
+
+    [ComponentInteraction("music-voldown")]
+    public async Task VolumeDownAsync()
+    {
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: true);
+        if (guildId is null) return;
+
+        var result = await bus.InvokeAsync<Result<int>>(new AdjustMusicVolume(guildId.Value, -15, vcId, isMod));
+        await FollowupAsync(result.IsSuccess
+            ? EmbedTheme.SuccessCard("🔉 Громкость уменьшена", $"Текущая громкость: **`{result.Value}%`**", ephemeral: true)
+            : EmbedTheme.ErrorCard(result, "Громкость"));
+    }
+
+    [ComponentInteraction("music-volup")]
+    public async Task VolumeUpAsync()
+    {
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: true);
+        if (guildId is null) return;
+
+        var result = await bus.InvokeAsync<Result<int>>(new AdjustMusicVolume(guildId.Value, +15, vcId, isMod));
+        await FollowupAsync(result.IsSuccess
+            ? EmbedTheme.SuccessCard("🔊 Громкость увеличена", $"Текущая громкость: **`{result.Value}%`**", ephemeral: true)
+            : EmbedTheme.ErrorCard(result, "Громкость"));
+    }
+
+    [ComponentInteraction("music-bass")]
+    public async Task ToggleBassBoostAsync()
+    {
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: false);
+        if (guildId is null) return;
+
+        var state = await bus.InvokeAsync<Result<MusicPlayerStateDto>>(new GetMusicState(guildId.Value));
+        var nextPreset = state.IsSuccess && state.Value.ActiveFilter == MusicFilterPreset.BassBoost
+            ? MusicFilterPreset.Off
+            : MusicFilterPreset.BassBoost;
+
+        var result = await bus.InvokeAsync<Result<MusicFilterPreset>>(new ApplyMusicFilter(guildId.Value, nextPreset, vcId, isMod));
+        await FollowupAsync(result.IsSuccess
+            ? EmbedTheme.SuccessCard("🎛️ Аудио-фильтр", $"Активный пресет: **`{MusicQuerySanitizer.FormatFilterName(result.Value)}`**")
+            : EmbedTheme.ErrorCard(result, "Аудио-фильтр"));
     }
 
     [ComponentInteraction("music-queue")]
     public async Task QueueAsync()
     {
-        if (!await EnsureAccessAsync())
+        var (guildId, _, _) = await ResolveContextAsync(ephemeralDefer: true);
+        if (guildId is null) return;
+
+        var stateRes = await bus.InvokeAsync<Result<MusicPlayerStateDto>>(new GetMusicState(guildId.Value, 1));
+        if (stateRes.IsFailed || (!stateRes.Value.IsConnected && stateRes.Value.TotalQueueCount == 0))
+        {
+            await FollowupAsync(EmbedTheme.Card("📜 Очередь пуста", "Добавьте музыку с помощью `/play` или `/radio`.", EmbedTheme.Secondary, ephemeral: true));
             return;
-
-        var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(Context.Guild!.Id);
-        if (player is null || (player.CurrentTrack is null && player.Queue.Count == 0))
-        {
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.Card("📜 Очередь пуста", "Добавьте музыку с помощью `/play`.", EmbedTheme.Secondary)));
-            return;
         }
 
-        var current = player.CurrentTrack;
-        var queueItems = player.Queue.Take(10).ToList();
-
-        var desc = current is not null
-            ? $"**Сейчас играет:**\n🎶 **`{current.Title}`** ({current.Author}) — `{FormatDuration(current.Duration)}`\n\n**Далее в очереди ({player.Queue.Count}):**\n"
-            : $"**В очереди ({player.Queue.Count}):**\n";
-
-        if (queueItems.Count == 0)
-        {
-            desc += "_Очередь пуста._";
-        }
-        else
-        {
-            for (var i = 0; i < queueItems.Count; i++)
-            {
-                var track = queueItems[i].Track;
-                var title = track?.Title ?? "Неизвестный трек";
-                var dur = track is not null ? FormatDuration(track.Duration) : "--:--";
-                desc += $"`{i + 1}.` **{title}** — `{dur}`\n";
-            }
-        }
-
-        await RespondAsync(InteractionCallback.Message(EmbedTheme.Card("📜 Музыкальная очередь", desc, EmbedTheme.Primary)));
+        await FollowupAsync(MusicCardBuilder.BuildQueueCard(stateRes.Value, ephemeral: true));
     }
 
     [ComponentInteraction("music-stop")]
     public async Task StopAsync()
     {
-        if (!await EnsureAccessAsync())
-            return;
+        var (guildId, vcId, isMod) = await ResolveContextAsync(ephemeralDefer: false);
+        if (guildId is null) return;
 
-        var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(Context.Guild!.Id);
-        if (player is null)
-        {
-            await RespondAsync(InteractionCallback.Message(EmbedTheme.Card("⏹️ Плеер не активен", "Бот не подключен к голосовому каналу.", EmbedTheme.Secondary)));
-            return;
-        }
-
-        await player.StopAsync();
-        await player.DisconnectAsync();
-
-        await RespondAsync(InteractionCallback.Message(EmbedTheme.Card(
-            "⏹️ Воспроизведение остановлено",
-            "Очередь очищена, бот отключился от голосового канала.",
-            EmbedTheme.Warning)));
+        var result = await bus.InvokeAsync<Result>(new StopMusic(guildId.Value, vcId, isMod));
+        await FollowupAsync(result.IsSuccess
+            ? EmbedTheme.Card("⏹️ Воспроизведение остановлено", $"Очередь очищена, бот покинул голосовой канал (@{Context.User.Username}).", EmbedTheme.Warning)
+            : EmbedTheme.ErrorCard(result, "Остановка плеера"));
     }
-
-    private static string FormatDuration(TimeSpan time) =>
-        time.TotalHours >= 1 ? time.ToString(@"hh\:mm\:ss") : time.ToString(@"mm\:ss");
 }

@@ -15,16 +15,27 @@ public sealed class HourlyModerationJob(
         var profiles = await guilds.GetAllAsync(ct);
         foreach (var profile in profiles)
         {
-            var result = await bus.InvokeAsync<Result<RunHourlyModerationSummary>>(
-                new RunHourlyModeration(profile.GuildId),
-                ct);
-
-            if (result.IsFailed)
+            try
             {
-                logger.LogWarning(
-                    "Часовой прогон модерации гильдии {GuildId} завершился с ошибкой: {Errors}",
-                    profile.GuildId.Value,
-                    string.Join("; ", result.Errors.Select(e => e.Message)));
+                var result = await bus.InvokeAsync<Result<RunHourlyModerationSummary>>(
+                    new RunHourlyModeration(profile.GuildId),
+                    ct);
+
+                if (result.IsFailed)
+                {
+                    logger.LogWarning(
+                        "Часовой прогон модерации гильдии {GuildId} завершился с ошибкой: {Errors}",
+                        profile.GuildId.Value,
+                        string.Join("; ", result.Errors.Select(e => e.Message)));
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Непредвиденный сбой часового прогона гильдии {GuildId}", profile.GuildId.Value);
             }
         }
     }

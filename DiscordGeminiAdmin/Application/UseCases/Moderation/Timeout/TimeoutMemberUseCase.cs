@@ -2,11 +2,12 @@ using DiscordGeminiAdmin.Application.Dependencies.Discord;
 using DiscordGeminiAdmin.Application.Dependencies.Persistence;
 using DiscordGeminiAdmin.Domain.Moderation;
 using DiscordGeminiAdmin.Domain.Moderation.Repositories;
+using DiscordGeminiAdmin.SharedKernel;
 using FluentResults;
 
 namespace DiscordGeminiAdmin.Application.UseCases.Moderation.Timeout;
 
-public sealed record TimeoutMember(Guid CaseId, TimeSpan Duration);
+public sealed record TimeoutMember(Guid CaseId, TimeSpan Duration, GuildId? ExpectedGuildId = null);
 
 public static class TimeoutMemberUseCase
 {
@@ -22,9 +23,12 @@ public static class TimeoutMemberUseCase
         if (moderationCase is null)
             return Result.Fail(ModerationErrors.CaseNotFound());
 
-        var timedOut = moderationCase.Timeout(now);
-        if (timedOut.IsFailed)
-            return timedOut;
+        if (command.ExpectedGuildId.HasValue && moderationCase.GuildId != command.ExpectedGuildId.Value)
+            return Result.Fail(ModerationErrors.CaseNotFound());
+
+        var canTimeout = moderationCase.EnsureCanTimeout();
+        if (canTimeout.IsFailed)
+            return canTimeout;
 
         var discordResult = await gateway.TimeoutAsync(
             moderationCase.GuildId,
@@ -34,6 +38,10 @@ public static class TimeoutMemberUseCase
             cancellationToken);
         if (discordResult.IsFailed)
             return discordResult;
+
+        var timedOut = moderationCase.Timeout(now);
+        if (timedOut.IsFailed)
+            return timedOut;
 
         await unitOfWork.SaveAsync(cancellationToken);
         return Result.Ok();

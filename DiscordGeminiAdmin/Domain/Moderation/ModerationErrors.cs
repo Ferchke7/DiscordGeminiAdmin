@@ -10,7 +10,8 @@ public enum ModerationCaseStatus
     Kicked,
     TimedOut,
     Dismissed,
-    Reverted
+    Reverted,
+    Warned
 }
 
 public enum BanSource
@@ -30,13 +31,14 @@ public sealed record RiskAssessment(
 public sealed record MemberProfile(bool IsOwner, bool IsBot, bool IsStaff, bool OutranksBot)
 {
     public bool IsProtected => IsOwner || IsBot || IsStaff || OutranksBot;
+    public bool CannotBeModeratedByBot => IsOwner || IsBot || OutranksBot;
 }
 
 public static class ModerationErrors
 {
-    // M1xx - предохранители авто-модерации
+    // M1xx - предохранители авто-модерации и иерархии
     public static Error ProtectedMember =>
-        new Error("Участник защищён от автоматических действий").WithErrorCode("M101");
+        new Error("Участник защищён от модераторских действий (владелец, бот, стафф или роль выше бота)").WithErrorCode("M101");
 
     public static Error BelowThreshold =>
         new Error("Уверенность или число доказательств ниже порога").WithErrorCode("M102");
@@ -49,6 +51,9 @@ public static class ModerationErrors
 
     public static Error DryRun =>
         new Error("Включён dry-run: действие не выполняется").WithErrorCode("M105");
+
+    public static Error AutoBanDisabled =>
+        new Error("Автоматический бан отключён в конфигурации").WithErrorCode("M106");
 
     // M2xx - состояние и поиск
     public static Error CaseNotFound() =>
@@ -68,4 +73,7 @@ public static class ModerationErrors
 
     public static Error InvalidStatusForTimeout() =>
         new Error("Выдать таймаут можно только по открытому кейсу").WithErrorCode("M206");
+
+    public static Error InvalidStatusForWarn() =>
+        new Error("Выдать предупреждение можно только по открытому кейсу").WithErrorCode("M207");
 }

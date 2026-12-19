@@ -125,4 +125,32 @@ dotnet_code_quality.DGA0001.Infrastructure = Api
 
         return test.RunAsync();
     }
+
+    [Fact]
+    public Task FileScopedNamespace_Blocks_TopLevel_Using_Directive()
+    {
+        var source = @"using {|#0:Lavalink4NET|};
+
+namespace DiscordGeminiAdmin.Presentation.Commands;
+
+public class MusicCmd { }
+";
+        var external = @"namespace Lavalink4NET { public interface IAudioService { } }";
+
+        var test = new CSharpAnalyzerTest<CleanArchitectureDependenciesAnalyzer, DefaultVerifier>
+        {
+            TestCode = source
+        };
+        test.TestState.Sources.Add(external);
+
+        test.TestState.AnalyzerConfigFiles.Add(("/.editorconfig", @"
+root = true
+[*.cs]
+dotnet_code_quality.DGA0001.Presentation = Infrastructure, Lavalink4NET
+"));
+
+        test.ExpectedDiagnostics.Add(new DiagnosticResult("DGA0001", DiagnosticSeverity.Error).WithLocation(0));
+
+        return test.RunAsync();
+    }
 }

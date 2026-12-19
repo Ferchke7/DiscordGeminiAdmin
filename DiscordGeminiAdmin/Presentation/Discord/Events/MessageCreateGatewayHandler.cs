@@ -1,8 +1,10 @@
-using System.Diagnostics;
 using System.Text.RegularExpressions;
+using DiscordGeminiAdmin.Application.Dependencies.Audio;
 using DiscordGeminiAdmin.Application.Dependencies.Discord;
+using DiscordGeminiAdmin.Application.UseCases.Assistant.Ask;
 using DiscordGeminiAdmin.Application.UseCases.Moderation.AdminActions;
 using DiscordGeminiAdmin.Application.UseCases.Moderation.IngestMessage;
+using DiscordGeminiAdmin.Application.UseCases.Music;
 using DiscordGeminiAdmin.Application.UseCases.News.PublishNews;
 using DiscordGeminiAdmin.Application.UseCases.News.SetupNews;
 using DiscordGeminiAdmin.Application.UseCases.Structure.Analyze;
@@ -11,12 +13,6 @@ using DiscordGeminiAdmin.Presentation.Discord.Commands;
 using DiscordGeminiAdmin.Presentation.Discord.Components;
 using DiscordGeminiAdmin.SharedKernel;
 using FluentResults;
-using Lavalink4NET;
-using Lavalink4NET.Extensions;
-using Lavalink4NET.Players;
-using Lavalink4NET.Players.Queued;
-using Lavalink4NET.Rest.Entities.Tracks;
-using Lavalink4NET.Tracks;
 using NetCord.Gateway;
 using NetCord.Hosting.Gateway;
 using NetCord.Rest;
@@ -26,20 +22,19 @@ namespace DiscordGeminiAdmin.Presentation.Discord.Events;
 
 /// <summary>
 /// Обрабатывает входящие сообщения в каналах:
-/// 1) Мгновенно выполняет просьбы к боту (@Code-Guru ..., /setup ..., /ai ..., /help, /server, !play, !stop).
-/// 2) Буферизует обычные сообщения участников для последующего часового ИИ-анализа.
+/// 1) Выполняет текстовые команды (!play, !radio, !skip, !stop, !now, !queue, !help, !server, !ask, !code, !news) и прямые упоминания бота.
+/// 2) Всегда буферизует обычные (и неавторизованные) сообщения участников для часового ИИ-анализа без обхода модерации.
 /// </summary>
 public sealed partial class MessageCreateGatewayHandler(
     IServiceScopeFactory scopeFactory,
     RestClient restClient,
     GatewayClient gatewayClient,
-    IAudioService audioService,
     ILogger<MessageCreateGatewayHandler> logger) : IMessageCreateGatewayHandler
 {
     private static readonly DateTime StartedAtUtc = DateTime.UtcNow;
 
-    [GeneratedRegex(@"^<@!?\d+>\s*", RegexOptions.CultureInvariant)]
-    private static partial Regex LeadingBotMentionRegex();
+    [GeneratedRegex(@"^<@!?(\d+)>\s*", RegexOptions.CultureInvariant)]
+    private static partial Regex LeadingUserMentionRegex();
 
     public async ValueTask HandleAsync(Message message)
     {
@@ -58,36 +53,38 @@ public sealed partial class MessageCreateGatewayHandler(
         var bus = scope.ServiceProvider.GetRequiredService<IMessageBus>();
 
         var raw = message.Content.Trim();
+        var handled = false;
         try
         {
-            if (await TryHandleTextCommandOrMentionAsync(message, raw, guildId, channelId, bus))
-                return;
+            handled = await TryHandleTextCommandOrBotMentionAsync(message, raw, guildId, channelId, bus);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Ошибка обработки текстовой команды в канале {ChannelId}", message.ChannelId);
             try
             {
-                var errCard = EmbedTheme.ExceptionCard(ex, "Ошибка выполнения текстовой команды");
+                var errCard = EmbedTheme.ExceptionCard(ex, "Ошибка выполнения текстовой команды", ephemeral: false);
                 await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(errCard));
             }
             catch (Exception sendEx)
             {
-                logger.LogWarning(sendEx, "Не удалось отправить отчёт об ошибке в канал {ChannelId}", message.ChannelId);
+                logger.LogWarning(sendEx, "Не удалось отправить карточку ошибки в канал {ChannelId}", message.ChannelId);
             }
-            return;
         }
 
-        await bus.InvokeAsync<Result>(new IngestMessage(
-            guildId,
-            channelId,
-            authorId,
-            discordMessageId,
-            message.Author.Username,
-            message.Content));
+        if (!handled)
+        {
+            await bus.InvokeAsync<Result>(new IngestMessage(
+                guildId,
+                channelId,
+                authorId,
+                discordMessageId,
+                message.Author.Username,
+                message.Content));
+        }
     }
 
-    private async ValueTask<bool> TryHandleTextCommandOrMentionAsync(
+    private async ValueTask<bool> TryHandleTextCommandOrBotMentionAsync(
         Message message,
         string raw,
         GuildId guildId,
@@ -95,194 +92,231 @@ public sealed partial class MessageCreateGatewayHandler(
         IMessageBus bus)
     {
         var lower = raw.ToLowerInvariant();
-        var isCommandOrMention =
-            lower is "/help" or "!help" or "!помощь" or "/помощь" or "/server" or "!server" or "/status" or "!status" or "/info" or "!info"
-            || lower is "!stop" or "/stop" or "!skip" or "/skip" or "!now" or "/now" or "!queue" or "/queue"
-            || lower.StartsWith("!play", StringComparison.Ordinal)
-            || lower.StartsWith("/play", StringComparison.Ordinal)
-            || lower.StartsWith("!news", StringComparison.Ordinal)
-            || lower.StartsWith("/news", StringComparison.Ordinal)
-            || lower.StartsWith("!новости", StringComparison.Ordinal)
-            || lower.StartsWith("/новости", StringComparison.Ordinal)
-            || lower.StartsWith("/help ", StringComparison.Ordinal)
-            || lower.StartsWith("!help ", StringComparison.Ordinal)
-            || lower.StartsWith("/setup", StringComparison.Ordinal)
-            || lower.StartsWith("!setup", StringComparison.Ordinal)
-            || lower.StartsWith("/reset-setup", StringComparison.Ordinal)
-            || lower.StartsWith("!reset-setup", StringComparison.Ordinal)
-            || lower.StartsWith("/mod-config set-theme", StringComparison.Ordinal)
-            || lower.StartsWith("/ai", StringComparison.Ordinal)
-            || lower.StartsWith("!ai", StringComparison.Ordinal)
-            || lower.StartsWith("/code", StringComparison.Ordinal)
-            || lower.StartsWith("!code", StringComparison.Ordinal)
-            || lower.StartsWith("/ask", StringComparison.Ordinal)
-            || lower.StartsWith("!ask", StringComparison.Ordinal)
-            || lower.StartsWith("/history", StringComparison.Ordinal)
-            || lower.StartsWith("!history", StringComparison.Ordinal)
-            || lower.StartsWith("/organize", StringComparison.Ordinal)
-            || lower.StartsWith("!organize", StringComparison.Ordinal)
-            || LeadingBotMentionRegex().IsMatch(raw);
+        gatewayClient.Cache.Guilds.TryGetValue(guildId.Value, out var cachedGuild);
+        var userVoiceChannelId = ModeratorGuard.TryGetUserVoiceChannelId(cachedGuild, message.Author.Id);
 
-        if (!isCommandOrMention)
-            return false;
-
-        if (!await ModeratorGuard.IsModeratorAsync(message.Author, null, message.GuildId, restClient))
+        // === 1. Публичные музыкальные команды (!play, !radio, !now, !queue, !pause, !resume, !skip, !stop, !shuffle, !volume, !filter) ===
+        if (MatchesCommand(lower, "!play") || MatchesCommand(lower, "/play"))
         {
-            await restClient.SendMessageAsync(
-                message.ChannelId,
-                EmbedTheme.ToChannelMessage(ModeratorGuard.AccessDeniedCard()));
-            return true;
-        }
-
-        // 0. Музыкальные текстовые команды (!play, !stop, !skip, !now, !queue)
-        if (lower.StartsWith("!play", StringComparison.Ordinal) || lower.StartsWith("/play ", StringComparison.Ordinal))
-        {
-            var rawQuery = raw.Contains(' ') ? raw[(raw.IndexOf(' ') + 1)..].Trim() : string.Empty;
-            var query = MusicQueryHelper.Clean(rawQuery);
-            if (string.IsNullOrWhiteSpace(query))
+            var arg = ExtractArg(raw);
+            if (string.IsNullOrWhiteSpace(arg))
             {
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                    EmbedTheme.ErrorCard("Укажите ссылку на трек, плейлист или поисковый запрос (например: `!play eminem`)")));
+                await SendCardAsync(message.ChannelId, EmbedTheme.ErrorCard("Укажите название трека или ссылку: `!play Linkin Park`", ephemeral: false));
                 return true;
             }
 
-            var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(guildId.Value);
-            if (player is null)
-            {
-                ulong? userVoiceChannelId = null;
-                if (gatewayClient.Cache.Guilds.TryGetValue(guildId.Value, out var cachedGuild)
-                    && cachedGuild.VoiceStates.TryGetValue(message.Author.Id, out var vs)
-                    && vs.ChannelId.HasValue)
-                {
-                    userVoiceChannelId = vs.ChannelId.Value;
-                }
+            var res = await bus.InvokeAsync<Result<MusicPlayResultDto>>(new PlayMusic(guildId, userVoiceChannelId, arg));
+            await SendCardAsync(message.ChannelId, res.IsSuccess
+                ? MusicCardBuilder.BuildPlayResultCard(res.Value, message.Author.Username)
+                : EmbedTheme.ErrorCard(res, "Не удалось включить музыку", ephemeral: false));
+            return true;
+        }
 
-                if (userVoiceChannelId.HasValue)
+        if (MatchesCommand(lower, "!radio") || MatchesCommand(lower, "/radio"))
+        {
+            var arg = ExtractArg(raw);
+            var res = await bus.InvokeAsync<Result<(RadioStationPreset Station, MusicPlayResultDto PlayResult)>>(
+                new PlayRadio(guildId, userVoiceChannelId, string.IsNullOrWhiteSpace(arg) ? "lofi" : arg));
+            await SendCardAsync(message.ChannelId, res.IsSuccess
+                ? MusicCardBuilder.BuildPlayResultCard(res.Value.PlayResult, message.Author.Username, res.Value.Station.DisplayName)
+                : EmbedTheme.ErrorCard(res, "Не удалось запустить радио", ephemeral: false));
+            return true;
+        }
+
+        if (lower is "!now" or "/now")
+        {
+            var state = await bus.InvokeAsync<Result<MusicPlayerStateDto>>(new GetMusicState(guildId));
+            await SendCardAsync(message.ChannelId, state.IsSuccess && state.Value.CurrentTrack is not null
+                ? MusicCardBuilder.BuildNowPlayingCard(state.Value)
+                : EmbedTheme.Card("🎵 Сейчас ничего не играет", "Включите трек командой `/play` или `!play`.", EmbedTheme.Secondary));
+            return true;
+        }
+
+        if (MatchesCommand(lower, "!queue") || MatchesCommand(lower, "/queue"))
+        {
+            var page = int.TryParse(ExtractArg(raw), out var p) ? p : 1;
+            var state = await bus.InvokeAsync<Result<MusicPlayerStateDto>>(new GetMusicState(guildId, page));
+            await SendCardAsync(message.ChannelId, state.IsSuccess && (state.Value.CurrentTrack is not null || state.Value.TotalQueueCount > 0)
+                ? MusicCardBuilder.BuildQueueCard(state.Value)
+                : EmbedTheme.Card("📜 Очередь пуста", "Добавьте музыку через `/play` или `!play`.", EmbedTheme.Secondary));
+            return true;
+        }
+
+        if (lower is "!pause" or "/pause" or "!resume" or "/resume" or "!stop" or "/stop" or "!shuffle" or "/shuffle"
+            || MatchesCommand(lower, "!skip") || MatchesCommand(lower, "/skip")
+            || MatchesCommand(lower, "!volume") || MatchesCommand(lower, "/volume")
+            || MatchesCommand(lower, "!filter") || MatchesCommand(lower, "/filter"))
+        {
+            var isMod = await ModeratorGuard.IsModeratorAsync(message.Author, cachedGuild, guildId.Value, restClient);
+
+            if (lower is "!pause" or "/pause")
+            {
+                var r = await bus.InvokeAsync<Result<MusicTrackDto>>(new PauseMusic(guildId, userVoiceChannelId, isMod));
+                await SendCardAsync(message.ChannelId, r.IsSuccess
+                    ? EmbedTheme.Card("⏸️ Пауза", $"Приостановлено: **`{r.Value.Title}`**", EmbedTheme.Warning)
+                    : EmbedTheme.ErrorCard(r, "Пауза", ephemeral: false));
+                return true;
+            }
+
+            if (lower is "!resume" or "/resume")
+            {
+                var r = await bus.InvokeAsync<Result<MusicTrackDto>>(new ResumeMusic(guildId, userVoiceChannelId, isMod));
+                await SendCardAsync(message.ChannelId, r.IsSuccess
+                    ? EmbedTheme.SuccessCard("▶️ Возобновлено", $"Играет: **`{r.Value.Title}`**")
+                    : EmbedTheme.ErrorCard(r, "Возобновление", ephemeral: false));
+                return true;
+            }
+
+            if (lower is "!stop" or "/stop")
+            {
+                var r = await bus.InvokeAsync<Result>(new StopMusic(guildId, userVoiceChannelId, isMod));
+                await SendCardAsync(message.ChannelId, r.IsSuccess
+                    ? EmbedTheme.Card("⏹️ Плеер остановлен", "Очередь очищена, бот покинул голосовой канал.", EmbedTheme.Warning)
+                    : EmbedTheme.ErrorCard(r, "Остановка плеера", ephemeral: false));
+                return true;
+            }
+
+            if (lower is "!shuffle" or "/shuffle")
+            {
+                var r = await bus.InvokeAsync<Result<int>>(new ShuffleMusic(guildId, userVoiceChannelId, isMod));
+                await SendCardAsync(message.ChannelId, r.IsSuccess
+                    ? EmbedTheme.SuccessCard("🔀 Очередь перемешана", $"Перемешано треков: **`{r.Value}`**")
+                    : EmbedTheme.ErrorCard(r, "Шаффл", ephemeral: false));
+                return true;
+            }
+
+            if (MatchesCommand(lower, "!skip") || MatchesCommand(lower, "/skip"))
+            {
+                var count = int.TryParse(ExtractArg(raw), out var c) ? c : 1;
+                var r = await bus.InvokeAsync<Result<(MusicTrackDto Skipped, MusicTrackDto? Next)>>(new SkipMusic(guildId, count, userVoiceChannelId, isMod));
+                await SendCardAsync(message.ChannelId, r.IsSuccess
+                    ? EmbedTheme.SuccessCard("⏭️ Трек пропущен", $"Пропущен: **`{r.Value.Skipped.Title}`**")
+                    : EmbedTheme.ErrorCard(r, "Пропуск трека", ephemeral: false));
+                return true;
+            }
+
+            if (MatchesCommand(lower, "!volume") || MatchesCommand(lower, "/volume"))
+            {
+                if (!int.TryParse(ExtractArg(raw), out var vol))
                 {
-                    player = await audioService.Players.JoinAsync<QueuedLavalinkPlayer, QueuedLavalinkPlayerOptions>(
-                        guildId.Value,
-                        userVoiceChannelId.Value,
-                        PlayerFactory.Queued);
-                }
-                else
-                {
-                    await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                        EmbedTheme.ErrorCard("Подключитесь к любому голосовому каналу, чтобы включить музыку.")));
+                    await SendCardAsync(message.ChannelId, EmbedTheme.ErrorCard("Укажите число от 1 до 150: `!volume 80`", ephemeral: false));
                     return true;
                 }
-            }
-
-            var isUrl = MusicQueryHelper.IsUrl(query);
-            var hasSearchPrefix = MusicQueryHelper.HasSearchPrefix(query);
-            var loadMode = (isUrl || hasSearchPrefix) ? TrackSearchMode.None : TrackSearchMode.YouTubeMusic;
-            var searchResult = await audioService.Tracks.LoadTracksAsync(query, loadMode);
-
-            if ((!searchResult.HasMatches || searchResult.IsFailed) && !isUrl && !hasSearchPrefix)
-            {
-                searchResult = await audioService.Tracks.LoadTracksAsync(query, TrackSearchMode.YouTube);
-            }
-
-            if ((!searchResult.HasMatches || searchResult.IsFailed) && !isUrl && !hasSearchPrefix)
-            {
-                searchResult = await audioService.Tracks.LoadTracksAsync(query, TrackSearchMode.SoundCloud);
-            }
-
-            if (!searchResult.HasMatches || searchResult.IsFailed)
-            {
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                    EmbedTheme.ErrorCard(
-                        searchResult.Exception?.Message ?? "Ничего не найдено",
-                        $"По запросу «{query}» не удалось найти аудиозаписи.")));
+                var r = await bus.InvokeAsync<Result<int>>(new SetMusicVolume(guildId, vol, userVoiceChannelId, isMod));
+                await SendCardAsync(message.ChannelId, r.IsSuccess
+                    ? EmbedTheme.SuccessCard("🔊 Громкость", $"Установлена громкость: **`{r.Value}%`**")
+                    : EmbedTheme.ErrorCard(r, "Громкость", ephemeral: false));
                 return true;
             }
 
-            if (searchResult.IsPlaylist)
+            if (MatchesCommand(lower, "!filter") || MatchesCommand(lower, "/filter"))
             {
-                var playlistTracks = searchResult.Tracks;
-                await player.PlayAsync(playlistTracks[0]);
-                if (playlistTracks.Length > 1)
-                {
-                    var remaining = playlistTracks.Skip(1).Select(t => (ITrackQueueItem)new TrackQueueItem(t));
-                    await player.Queue.InsertRangeAsync(player.Queue.Count, remaining);
-                }
+                var preset = MusicQuerySanitizer.ParseFilterPreset(ExtractArg(raw));
+                var r = await bus.InvokeAsync<Result<MusicFilterPreset>>(new ApplyMusicFilter(guildId, preset, userVoiceChannelId, isMod));
+                await SendCardAsync(message.ChannelId, r.IsSuccess
+                    ? EmbedTheme.SuccessCard("🎛️ Аудио-фильтр", $"Активный эффект: **`{MusicQuerySanitizer.FormatFilterName(r.Value)}`**")
+                    : EmbedTheme.ErrorCard(r, "Фильтр", ephemeral: false));
+                return true;
+            }
+        }
 
-                var totalDuration = TimeSpan.FromSeconds(playlistTracks.Sum(t => t.Duration.TotalSeconds));
-                var card = EmbedTheme.Card(
-                    $"🎶 Добавлен плейлист: {searchResult.Playlist.Name}",
-                    $"Загружено треков: **`{playlistTracks.Length}`**\nОбщая длительность: **`{totalDuration:hh\\:mm\\:ss}`**",
-                    EmbedTheme.Purple);
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(card));
+        // === 2. Публичная справка и статус (!help, !server, !status) ===
+        if (MatchesCommand(lower, "!help") || MatchesCommand(lower, "/help") || lower is "!помощь" or "/помощь")
+        {
+            var section = ExtractArg(raw);
+            await SendCardAsync(message.ChannelId, HelpSectionBuilder.BuildMessage(string.IsNullOrWhiteSpace(section) ? "overview" : section, ephemeral: false));
+            return true;
+        }
+
+        if (lower is "/server" or "!server" or "/status" or "!status" or "/info" or "!info")
+        {
+            await SendStatusCardAsync(message.ChannelId, guildId, bus);
+            return true;
+        }
+
+        // === 3. Публичный безопасный ИИ-ассистент (!ask, !code, !history, !ai и прямое упоминание ИМЕННО БОТА) ===
+        var botId = gatewayClient.Cache.User?.Id ?? gatewayClient.Id;
+        var mentionMatch = LeadingUserMentionRegex().Match(raw);
+        var isBotMention = mentionMatch.Success
+                           && ulong.TryParse(mentionMatch.Groups[1].Value, out var mentionedId)
+                           && botId != 0
+                           && mentionedId == botId;
+
+        if (isBotMention
+            || MatchesCommand(lower, "!ask") || MatchesCommand(lower, "/ask")
+            || MatchesCommand(lower, "!code") || MatchesCommand(lower, "/code")
+            || MatchesCommand(lower, "!history") || MatchesCommand(lower, "/history")
+            || MatchesCommand(lower, "!ai") || MatchesCommand(lower, "/ai"))
+        {
+            var prompt = isBotMention
+                ? raw[mentionMatch.Length..].Trim()
+                : ExtractArg(raw);
+
+            if (string.IsNullOrWhiteSpace(prompt)
+                || prompt.Equals("help", StringComparison.OrdinalIgnoreCase)
+                || prompt.Equals("помощь", StringComparison.OrdinalIgnoreCase)
+                || prompt.Equals("команды", StringComparison.OrdinalIgnoreCase)
+                || prompt.Equals("привет", StringComparison.OrdinalIgnoreCase))
+            {
+                await SendCardAsync(message.ChannelId, HelpSectionBuilder.BuildMessage("overview", ephemeral: false));
                 return true;
             }
 
-            var track = searchResult.Track ?? searchResult.Tracks[0];
-            var pos = await player.PlayAsync(track);
-            var resultCard = pos == 0
-                ? EmbedTheme.SuccessCard("▶️ Сейчас играет", $"**`{track.Title}`** ({track.Author})")
-                : EmbedTheme.Card("📝 Добавлено в очередь", $"**`{track.Title}`** ({track.Author}) — позиция #{pos}", EmbedTheme.Primary);
-
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(resultCard));
-            return true;
-        }
-
-        if (lower is "!stop" or "/stop")
-        {
-            var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(guildId.Value);
-            if (player is not null)
+            if (!CommandRateLimiter.TryAcquire(message.Author.Id, "ai", TimeSpan.FromSeconds(4), out var retrySec))
             {
-                await player.StopAsync();
-                await player.DisconnectAsync();
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                    EmbedTheme.Card("⏹️ Плеер остановлен", "Очередь очищена, бот отключился от канала.", EmbedTheme.Warning)));
+                await SendCardAsync(message.ChannelId, EmbedTheme.ErrorCard($"Подождите {retrySec} сек. перед следующим запросом к ИИ.", ephemeral: false));
+                return true;
             }
+
+            var includeHistory = MatchesCommand(lower, "!history") || MatchesCommand(lower, "/history");
+            if (includeHistory && string.IsNullOrWhiteSpace(prompt))
+                prompt = "Сделай краткую сводку последних сообщений в этом чате.";
+
+            var aiRes = await bus.InvokeAsync<Result<string>>(new AskAssistant(
+                guildId,
+                prompt,
+                channelId,
+                IncludeChannelHistory: includeHistory,
+                IncludeKnowledge: true));
+
+            await SendCardAsync(message.ChannelId, aiRes.IsSuccess
+                ? EmbedTheme.Card("🤖 Ответ Code-Guru AI", aiRes.Value, EmbedTheme.Purple)
+                : EmbedTheme.ErrorCard(aiRes, "Ошибка ответа ИИ", ephemeral: false));
             return true;
         }
 
-        if (lower is "!skip" or "/skip")
+        // === 4. Административные текстовые команды (!news, !setup, !reset-setup, !organize) ===
+        // ВАЖНО: если пишет НЕ администратор/модератор — возвращаем false, чтобы сообщение попало в IngestMessage!
+        if (MatchesCommand(lower, "!news") || MatchesCommand(lower, "/news")
+            || MatchesCommand(lower, "!новости") || MatchesCommand(lower, "/новости"))
         {
-            var player = await audioService.Players.GetPlayerAsync<QueuedLavalinkPlayer>(guildId.Value);
-            if (player is not null && player.CurrentTrack is not null)
+            if (!await ModeratorGuard.IsModeratorAsync(message.Author, cachedGuild, guildId.Value, restClient))
+                return false;
+
+            if (!CommandRateLimiter.TryAcquire(message.Author.Id, "news", TimeSpan.FromSeconds(15), out var retrySec))
             {
-                var skipped = player.CurrentTrack.Title;
-                await player.SkipAsync();
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                    EmbedTheme.SuccessCard("⏭️ Трек пропущен", $"Пропущен: **`{skipped}`**")));
+                await SendCardAsync(message.ChannelId, EmbedTheme.ErrorCard($"Подождите {retrySec} сек. перед следующим выпуском новостей.", ephemeral: false));
+                return true;
             }
-            return true;
-        }
 
-        // 0.1. Новостные текстовые команды (!news, !новости, /news)
-        if (lower.StartsWith("!news", StringComparison.Ordinal)
-            || lower.StartsWith("/news", StringComparison.Ordinal)
-            || lower.StartsWith("!новости", StringComparison.Ordinal)
-            || lower.StartsWith("/новости", StringComparison.Ordinal))
-        {
-            var rawArg = raw.Contains(' ') ? raw[(raw.IndexOf(' ') + 1)..].Trim() : string.Empty;
-
+            var rawArg = ExtractArg(raw);
             if (rawArg.Equals("setup", StringComparison.OrdinalIgnoreCase))
             {
-                var setupResult = await bus.InvokeAsync<Result<ChannelId>>(new SetupNewsChannel(guildId));
-                if (setupResult.IsFailed)
-                {
-                    await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                        EmbedTheme.ErrorCard(setupResult, "Не удалось настроить канал новостей")));
-                    return true;
-                }
+                if (!await ModeratorGuard.IsAdminAsync(message.Author, cachedGuild, guildId.Value, restClient))
+                    return false;
 
-                var card = EmbedTheme.SuccessCard("✅ Канал новостей готов!",
-                    $"Канал <#{setupResult.Value.Value}> настроен. Новости будут публиковаться туда.");
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(card));
+                var setupResult = await bus.InvokeAsync<Result<ChannelId>>(new SetupNewsChannel(guildId));
+                await SendCardAsync(message.ChannelId, setupResult.IsSuccess
+                    ? EmbedTheme.SuccessCard("Канал новостей готов!", $"Канал <#{setupResult.Value.Value}> сохранён для публикации новостей.")
+                    : EmbedTheme.ErrorCard(setupResult, "Не удалось настроить канал новостей", ephemeral: false));
                 return true;
             }
 
-            var inThread = true;
             var inCurrentChannel = false;
             string? topic = null;
-
             if (rawArg.StartsWith("thread", StringComparison.OrdinalIgnoreCase))
             {
                 inCurrentChannel = true;
-                inThread = true;
                 topic = rawArg["thread".Length..].Trim();
             }
             else if (!string.IsNullOrWhiteSpace(rawArg))
@@ -290,172 +324,105 @@ public sealed partial class MessageCreateGatewayHandler(
                 topic = rawArg;
             }
 
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                EmbedTheme.Card("🔍 Сбор свежих новостей...",
-                    "ИИ собирает актуальные технологические события через Google Search и готовит дайджест с веткой обсуждения...",
-                    EmbedTheme.Primary)));
-
-            ChannelId? targetChannelId = inCurrentChannel ? channelId : null;
             var pubResult = await bus.InvokeAsync<Result<NewsPublicationResult>>(new PublishNews(
                 guildId,
-                TargetChannelId: targetChannelId,
+                TargetChannelId: inCurrentChannel ? channelId : null,
                 Topic: string.IsNullOrWhiteSpace(topic) ? null : topic,
-                InNewThread: inThread));
+                InNewThread: true));
 
             if (pubResult.IsFailed)
             {
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(
-                    EmbedTheme.ErrorCard(pubResult, "Не удалось опубликовать новости")));
+                await SendCardAsync(message.ChannelId, EmbedTheme.ErrorCard(pubResult, "Не удалось опубликовать новости", ephemeral: false));
                 return true;
             }
 
-            var threadNotice = pubResult.Value.ThreadId is not null
-                ? $"\n💬 Ветка обсуждения: <#{pubResult.Value.ThreadId.Value}>"
-                : string.Empty;
-
-            var finishCard = EmbedTheme.SuccessCard("📰 Новости опубликованы!",
-                $"Дайджест опубликован в <#{pubResult.Value.ChannelId.Value}>.{threadNotice}");
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(finishCard));
+            var threadNotice = pubResult.Value.ThreadId is not null ? $"\n💬 Ветка обсуждения: <#{pubResult.Value.ThreadId.Value}>" : string.Empty;
+            await SendCardAsync(message.ChannelId, EmbedTheme.SuccessCard("📰 Новости опубликованы!", $"Дайджест опубликован в <#{pubResult.Value.ChannelId.Value}>.{threadNotice}"));
             return true;
         }
 
-        // 1. /help, !help, !помощь
-        if (lower is "/help" or "!help" or "!помощь" or "/помощь"
-            || lower.StartsWith("/help ", StringComparison.Ordinal)
-            || lower.StartsWith("!help ", StringComparison.Ordinal))
+        if (MatchesCommand(lower, "!reset-setup") || MatchesCommand(lower, "/reset-setup"))
         {
-            var card = HelpSectionBuilder.BuildMessage("overview", ephemeral: false);
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(card));
+            if (!await ModeratorGuard.IsOwnerOrAdministratorAsync(message.Author, cachedGuild, guildId.Value, restClient))
+                return false;
+
+            var theme = ExtractArg(raw).Trim(' ', '"', '\'');
+            var confirmCard = OrganizeCommands.BuildResetConfirmationCard(
+                guildId.Value,
+                message.ChannelId,
+                message.Author.Id,
+                string.IsNullOrWhiteSpace(theme) ? null : theme,
+                ephemeral: false);
+            await SendCardAsync(message.ChannelId, confirmCard);
             return true;
         }
 
-        // 2. /server, /status, !status, /info
-        if (lower is "/server" or "!server" or "/status" or "!status" or "/info" or "!info")
+        if (MatchesCommand(lower, "!setup") || MatchesCommand(lower, "/setup"))
         {
-            await SendStatusCardAsync(message.ChannelId, guildId, bus);
-            return true;
-        }
+            if (!await ModeratorGuard.IsAdminAsync(message.Author, cachedGuild, guildId.Value, restClient))
+                return false;
 
-        // 3. /reset-setup ... или !reset-setup ... — полная очистка и пересборка сервера с описаниями
-        if (lower.StartsWith("/reset-setup", StringComparison.Ordinal)
-            || lower.StartsWith("!reset-setup", StringComparison.Ordinal))
-        {
-            var theme = raw
-                .Replace("/reset-setup", string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Replace("!reset-setup", string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Replace("theme:", string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Trim(' ', '"', '\'');
-            var effectiveTheme = string.IsNullOrWhiteSpace(theme) ? null : theme;
-
-            var goal = effectiveTheme is not null
-                ? $"Полностью пересобери сервер с нуля под тематику «{effectiveTheme}»: создай категории, текстовые каналы (обязательно с подробными правилами и описаниями для каждого канала), голосовые комнаты и роли."
-                : "Полностью пересобери сервер с нуля под его тематику: создай категории, текстовые каналы (обязательно с подробными правилами и описаниями для каждого канала), голосовые комнаты и роли.";
-
-            var result = await bus.InvokeAsync<Result<StructureProposal>>(
-                new AnalyzeGuildStructure(guildId, goal, channelId, ApplyImmediately: true, NewTheme: effectiveTheme, ResetExisting: true));
-
-            var card = result.IsSuccess
-                ? OrganizeCommands.BuildAppliedStructureCard($"🔄 Сервер полностью очищен и пересобран{(effectiveTheme is not null ? $": {effectiveTheme}" : string.Empty)}", result.Value)
-                : EmbedTheme.ErrorCard(result, "Не удалось выполнить сброс и пересборку сервера");
-
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(card));
-            return true;
-        }
-
-        // 4. /setup ... или !setup ... — сразу задаёт тематику и поднимает группы/голосовые/текстовые каналы и роли
-        if (lower.StartsWith("/setup", StringComparison.Ordinal)
-            || lower.StartsWith("!setup", StringComparison.Ordinal)
-            || lower.StartsWith("/mod-config set-theme", StringComparison.Ordinal))
-        {
-            var theme = raw
-                .Replace("/mod-config set-theme", string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Replace("/setup", string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Replace("!setup", string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Replace("theme:", string.Empty, StringComparison.OrdinalIgnoreCase)
-                .Trim(' ', '"', '\'');
+            var theme = ExtractArg(raw).Replace("theme:", string.Empty, StringComparison.OrdinalIgnoreCase).Trim(' ', '"', '\'');
             if (string.IsNullOrWhiteSpace(theme))
                 theme = "IT и разработка";
 
-            var goal = $"Подними и организуй сервер под тематику «{theme}»: создай удобные группы (категории), текстовые каналы, голосовые комнаты для общения/созвонов и базовые роли.";
+            var goal = $"Подними и организуй сервер под тематику «{theme}»: создай категории, текстовые каналы с описаниями, голосовые комнаты и базовые роли.";
             var result = await bus.InvokeAsync<Result<StructureProposal>>(
                 new AnalyzeGuildStructure(guildId, goal, channelId, ApplyImmediately: true, NewTheme: theme));
 
-            var card = result.IsSuccess
+            await SendCardAsync(message.ChannelId, result.IsSuccess
                 ? OrganizeCommands.BuildAppliedStructureCard($"🚀 Сервер настроен под тематику: {theme}", result.Value)
-                : EmbedTheme.ErrorCard(result, "Не удалось автоматически поднять структуру сервера");
-
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(card));
+                : EmbedTheme.ErrorCard(result, "Не удалось поднять структуру сервера", ephemeral: false));
             return true;
         }
 
-        // 4. /ai ..., /code ..., /ask ..., /history ..., /organize ...
-        if (lower.StartsWith("/ai", StringComparison.Ordinal)
-            || lower.StartsWith("!ai", StringComparison.Ordinal)
-            || lower.StartsWith("/code", StringComparison.Ordinal)
-            || lower.StartsWith("!code", StringComparison.Ordinal)
-            || lower.StartsWith("/ask", StringComparison.Ordinal)
-            || lower.StartsWith("!ask", StringComparison.Ordinal)
-            || lower.StartsWith("/history", StringComparison.Ordinal)
-            || lower.StartsWith("!history", StringComparison.Ordinal)
-            || lower.StartsWith("/organize", StringComparison.Ordinal)
-            || lower.StartsWith("!organize", StringComparison.Ordinal))
+        if (MatchesCommand(lower, "!organize") || MatchesCommand(lower, "/organize"))
         {
-            var prompt = raw.Contains(' ') ? raw[(raw.IndexOf(' ') + 1)..].Trim() : "Сделай краткую сводку последних сообщений в чате";
+            if (!await ModeratorGuard.IsAdminAsync(message.Author, cachedGuild, guildId.Value, restClient))
+                return false;
+
+            var goal = ExtractArg(raw);
+            if (string.IsNullOrWhiteSpace(goal))
+                goal = "Предложи улучшения категорий и каналов сервера";
+
             var result = await bus.InvokeAsync<Result<StructureProposal>>(
-                new AnalyzeGuildStructure(guildId, prompt, channelId, ApplyImmediately: true));
+                new AnalyzeGuildStructure(guildId, goal, channelId, ApplyImmediately: false));
 
-            var card = result.IsSuccess
-                ? OrganizeCommands.BuildAppliedStructureCard(
-                    result.Value.Changes.Count > 0 ? "🤖 ИИ выполнил организацию сервера" : "🤖 Ответ Code-Guru AI",
-                    result.Value)
-                : EmbedTheme.ErrorCard(result, "Ошибка выполнения запроса ИИ");
-
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(card));
-            return true;
-        }
-
-        // 5. Упоминание бота (@Code-Guru <запрос>) — пишет код, отвечает на вопросы, ищет в истории чата или организует сервер
-        if (LeadingBotMentionRegex().IsMatch(raw))
-        {
-            var afterMention = LeadingBotMentionRegex().Replace(raw, string.Empty).Trim();
-            if (string.IsNullOrWhiteSpace(afterMention)
-                || afterMention.Equals("help", StringComparison.OrdinalIgnoreCase)
-                || afterMention.Equals("помощь", StringComparison.OrdinalIgnoreCase)
-                || afterMention.Equals("команды", StringComparison.OrdinalIgnoreCase)
-                || afterMention.Equals("привет", StringComparison.OrdinalIgnoreCase))
-            {
-                var helpCard = HelpSectionBuilder.BuildMessage("overview", ephemeral: false);
-                await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(helpCard));
-                return true;
-            }
-
-            var orgResult = await bus.InvokeAsync<Result<StructureProposal>>(
-                new AnalyzeGuildStructure(guildId, afterMention, channelId, ApplyImmediately: true));
-
-            var card = orgResult.IsSuccess
-                ? OrganizeCommands.BuildAppliedStructureCard(
-                    orgResult.Value.Changes.Count > 0 ? "🤖 ИИ выполнил организацию сервера" : "🤖 Ответ Code-Guru AI",
-                    orgResult.Value)
-                : EmbedTheme.ErrorCard(orgResult, "Ошибка выполнения запроса ИИ");
-
-            await restClient.SendMessageAsync(message.ChannelId, EmbedTheme.ToChannelMessage(card));
+            await SendCardAsync(message.ChannelId, result.IsSuccess
+                ? EmbedTheme.SuccessCard("План структуры создан", $"Предложение (`{result.Value.Changes.Count}` шагов) отправлено в закрытый мод-канал для одобрения.")
+                : EmbedTheme.ErrorCard(result, "Ошибка подготовки плана", ephemeral: false));
             return true;
         }
 
         return false;
     }
 
+    private static bool MatchesCommand(string lowerMessage, string trigger) =>
+        lowerMessage.Equals(trigger, StringComparison.Ordinal)
+        || lowerMessage.StartsWith(trigger + " ", StringComparison.Ordinal);
+
+    private static string ExtractArg(string raw)
+    {
+        var idx = raw.IndexOf(' ');
+        return idx < 0 ? string.Empty : raw[(idx + 1)..].Trim();
+    }
+
+    private async ValueTask SendCardAsync(ulong rawChannelId, InteractionMessageProperties card)
+    {
+        await restClient.SendMessageAsync(rawChannelId, EmbedTheme.ToChannelMessage(card));
+    }
+
     private async ValueTask SendStatusCardAsync(ulong rawChannelId, GuildId guildId, IMessageBus bus)
     {
         var dashboardRes = await bus.InvokeAsync<Result<GuildDashboardReport>>(new GetGuildDashboard(guildId));
         var uptime = DateTime.UtcNow - StartedAtUtc;
-        var memMb = Process.GetCurrentProcess().WorkingSet64 / (1024 * 1024);
+        var memMb = Environment.WorkingSet / (1024 * 1024);
         var profile = dashboardRes.IsSuccess ? dashboardRes.Value.Profile : null;
         var structure = dashboardRes.IsSuccess ? dashboardRes.Value.Structure : null;
 
         var card = EmbedTheme.Card(
             $"📊 Статус сервера: {structure?.GuildName ?? "Discord"}",
-            $"**Тематика сервера:** `{profile?.Theme.Value ?? "не задана (/setup)"}`",
+            $"**Тематика сервера:** `{profile?.Theme.Value ?? "не задана (/setup)"}`\n**Правил в RAG:** `{dashboardRes.ValueOrDefault?.RulesCount ?? 0}`",
             EmbedTheme.Success,
             [
                 new EmbedFieldProperties
@@ -467,12 +434,11 @@ public sealed partial class MessageCreateGatewayHandler(
                 new EmbedFieldProperties
                 {
                     Name = "⚙️ Движок",
-                    Value = $"• Аптайм: `{(int)uptime.TotalHours}ч {uptime.Minutes}м`\n• RAM: `{memMb} MB`\n• Модель: `gemini-3.8-flash`",
+                    Value = $"• Аптайм: `{(int)uptime.TotalHours}ч {uptime.Minutes}м`\n• RAM: `{memMb} MB`\n• Аудио: `Lavalink v4.3 (DAVE)`",
                     Inline = true
                 }
-            ],
-            ephemeral: false);
+            ]);
 
-        await restClient.SendMessageAsync(rawChannelId, EmbedTheme.ToChannelMessage(card));
+        await SendCardAsync(rawChannelId, card);
     }
 }

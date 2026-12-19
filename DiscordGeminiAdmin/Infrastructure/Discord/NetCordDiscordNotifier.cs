@@ -25,15 +25,15 @@ internal sealed class NetCordDiscordNotifier(
             var embed = new EmbedProperties
             {
                 Title = "🛡️ Автоматический бан ИИ-модератором",
-                Description = $"Высокая уверенность в нарушении правил сервера. Участник заблокирован.",
+                Description = "Высокая уверенность в нарушении правил сервера. Участник заблокирован.",
                 Color = new Color(0xE74C3C),
                 Timestamp = timeProvider.GetUtcNow(),
                 Fields =
                 [
                     new EmbedFieldProperties { Name = "👤 Участник", Value = $"<@{moderationCase.MemberId.Value}>\n`{moderationCase.MemberId.Value}`", Inline = true },
                     new EmbedFieldProperties { Name = "🎯 Уверенность ИИ", Value = $"`{moderationCase.Assessment.Confidence.Value:P0}`", Inline = true },
-                    new EmbedFieldProperties { Name = "📜 Правило (RAG)", Value = $"`{moderationCase.Assessment.Rule?.Value ?? "—"}` (`{moderationCase.Assessment.EvidenceCount}` сообщ.)", Inline = true },
-                    new EmbedFieldProperties { Name = "📝 Обоснование Gemini", Value = moderationCase.Assessment.Reason.Value, Inline = false }
+                    new EmbedFieldProperties { Name = "📜 Правило (RAG)", Value = $"`{Truncate(moderationCase.Assessment.Rule?.Value ?? "—", 120)}` (`{moderationCase.Assessment.EvidenceCount}` сообщ.)", Inline = true },
+                    new EmbedFieldProperties { Name = "📝 Обоснование Gemini", Value = Truncate(moderationCase.Assessment.Reason.Value, 1000), Inline = false }
                 ],
                 Footer = new EmbedFooterProperties { Text = $"ID кейса: {moderationCase.Id} • Gemini AI Moderator" }
             };
@@ -47,7 +47,8 @@ internal sealed class NetCordDiscordNotifier(
                 new MessageProperties
                 {
                     Embeds = [embed],
-                    Components = [row]
+                    Components = [row],
+                    AllowedMentions = AllowedMentionsProperties.None
                 },
                 cancellationToken: ct);
 
@@ -75,9 +76,10 @@ internal sealed class NetCordDiscordNotifier(
                 foreach (var item in page)
                 {
                     var dryTag = item.WasDryRunAutoBan ? " `🧪 [DRY-RUN АВТО-БАН]`" : string.Empty;
+                    var safeReason = Truncate(item.Reason, 450);
                     sb.AppendLine($"### ⚠️ <@{item.MemberId.Value}> — уверенность `{item.Confidence.Value:P0}`");
-                    sb.AppendLine($"> **Правило:** `{item.RuleCode ?? "не указано"}`{dryTag}");
-                    sb.AppendLine($"> **Вердикт ИИ:** {item.Reason}");
+                    sb.AppendLine($"> **Правило:** `{Truncate(item.RuleCode ?? "не указано", 100)}`{dryTag}");
+                    sb.AppendLine($"> **Вердикт ИИ:** {safeReason}");
                     sb.AppendLine();
 
                     rows.Add(new ActionRowProperties([
@@ -91,7 +93,7 @@ internal sealed class NetCordDiscordNotifier(
                 var embed = new EmbedProperties
                 {
                     Title = $"📊 Часовой дайджест ИИ-модератора ({digest.PeriodStart:HH:mm}–{digest.PeriodEnd:HH:mm} UTC)",
-                    Description = sb.ToString().Trim(),
+                    Description = Truncate(sb.ToString().Trim(), 3950),
                     Color = new Color(0xF39C12),
                     Timestamp = timeProvider.GetUtcNow(),
                     Footer = new EmbedFooterProperties { Text = "Нажмите кнопку под участником для применения действия и обучения RAG" }
@@ -102,7 +104,8 @@ internal sealed class NetCordDiscordNotifier(
                     new MessageProperties
                     {
                         Embeds = [embed],
-                        Components = rows
+                        Components = rows,
+                        AllowedMentions = AllowedMentionsProperties.None
                     },
                     cancellationToken: ct);
             }
@@ -124,9 +127,9 @@ internal sealed class NetCordDiscordNotifier(
         try
         {
             var sb = new StringBuilder();
-            sb.AppendLine($"**Резюме ИИ-архитектора:**\n{proposal.Summary}");
+            sb.AppendLine($"**Резюме ИИ-архитектора:**\n{Truncate(proposal.Summary, 1500)}");
             sb.AppendLine();
-            sb.AppendLine("**📋 Предлагаемые изменения (`" + proposal.Changes.Count + "`):**");
+            sb.AppendLine($"**📋 Предлагаемые изменения (`{proposal.Changes.Count}`):**");
 
             foreach (var change in proposal.Changes.Take(15))
             {
@@ -142,22 +145,18 @@ internal sealed class NetCordDiscordNotifier(
                 };
 
                 var extra = !string.IsNullOrWhiteSpace(change.NewNameOrTopic)
-                    ? $" → `{change.NewNameOrTopic}`"
+                    ? $" → `{Truncate(change.NewNameOrTopic, 80)}`"
                     : string.Empty;
                 var cat = !string.IsNullOrWhiteSpace(change.ParentCategory)
-                    ? $" _(в `{change.ParentCategory}`)_"
+                    ? $" _(в `{Truncate(change.ParentCategory, 60)}`)_"
                     : string.Empty;
-                sb.AppendLine($"{icon} **{change.Kind}** `{change.TargetName}`{cat}{extra}\n  ↳ _{change.Rationale}_");
+                sb.AppendLine($"{icon} **{change.Kind}** `{Truncate(change.TargetName, 60)}`{cat}{extra}\n  ↳ _{Truncate(change.Rationale, 140)}_");
             }
-
-            var description = sb.ToString();
-            if (description.Length > 4000)
-                description = description[..4000];
 
             var embed = new EmbedProperties
             {
                 Title = "🏗️ План улучшения структуры сервера по тематике",
-                Description = description,
+                Description = Truncate(sb.ToString(), 3950),
                 Color = new Color(0x3498DB),
                 Timestamp = timeProvider.GetUtcNow(),
                 Footer = new EmbedFooterProperties { Text = $"ID плана: {proposal.Id} • Изменения применятся только после нажатия кнопки" }
@@ -173,7 +172,8 @@ internal sealed class NetCordDiscordNotifier(
                 new MessageProperties
                 {
                     Embeds = [embed],
-                    Components = [row]
+                    Components = [row],
+                    AllowedMentions = AllowedMentionsProperties.None
                 },
                 cancellationToken: ct);
 
@@ -216,20 +216,24 @@ internal sealed class NetCordDiscordNotifier(
             fields.Add(new EmbedFieldProperties
             {
                 Name = "📋 Причина / Детали",
-                Value = reason,
+                Value = Truncate(string.IsNullOrWhiteSpace(reason) ? "—" : reason, 1000),
                 Inline = false
             });
 
             var embed = new EmbedProperties
             {
-                Title = actionTitle,
+                Title = Truncate(actionTitle, 250),
                 Color = new Color((int)colorHex),
                 Timestamp = timeProvider.GetUtcNow(),
                 Fields = fields,
                 Footer = new EmbedFooterProperties { Text = "Журнал действий администрации • Gemini AI Moderator" }
             };
 
-            var props = new MessageProperties { Embeds = [embed] };
+            var props = new MessageProperties
+            {
+                Embeds = [embed],
+                AllowedMentions = AllowedMentionsProperties.None
+            };
             if (unbanCaseId.HasValue)
             {
                 props.Components =
@@ -248,5 +252,15 @@ internal sealed class NetCordDiscordNotifier(
             logger.LogWarning(ex, "Не удалось отправить лог админ-действия в канал {ChannelId}", modChannelId.Value);
             return Result.Fail($"Не удалось записать событие в мод-канал: {ex.Message}");
         }
+    }
+
+    private static string Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        return value.Length <= maxLength
+            ? value
+            : value[..(maxLength - 3)] + "...";
     }
 }

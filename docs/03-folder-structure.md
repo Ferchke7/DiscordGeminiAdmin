@@ -21,30 +21,35 @@ DiscordGeminiAdmin/
 ├─ DiscordGeminiAdmin/                     # Основной хост-проект (Microsoft.NET.Sdk.Worker, net10.0)
 │  ├─ SharedKernel/                        # Entity, AggregationRoot, IDomainEvent, ErrorExtensions, GuildId, MemberId
 │  ├─ Domain/                              # Чистая бизнес-логика (0 внешних зависимостей)
-│  │  ├─ Guilds/                           # GuildProfile, настройки тематики и авто-бана
+│  │  ├─ Guilds/                           # GuildProfile, настройки тематики, мод/новостного канала и авто-бана
 │  │  ├─ Knowledge/                        # KnowledgeDocument, KnowledgeChunk, ContentHash
 │  │  ├─ Moderation/                       # ModerationCase, ModerationPolicy, RiskAssessment, ModerationErrors
+│  │  ├─ Music/                            # MusicErrors (коды V1xx/V2xx)
 │  │  ├─ Digests/                          # HourlyDigest
 │  │  └─ Structure/                        # StructureProposal, ProposedChange
 │  │
 │  ├─ Application/                         # Сценарии использования (оркестрация)
 │  │  ├─ Dependencies/                     # Порты (интерфейсы для Infrastructure)
-│  │  │  ├─ Ai/                            # IModerationAi, IStructureAdvisorAi
+│  │  │  ├─ Ai/                            # IModerationAi, IAssistantAi, IStructureAdvisorAi, INewsGeneratorAi
+│  │  │  ├─ Audio/                         # IMusicPlayerService, MusicRadioCatalog
 │  │  │  ├─ Discord/                       # IGuildGateway, IDiscordNotifier
 │  │  │  ├─ Knowledge/                     # IEmbeddingService, IKnowledgeIndex
 │  │  │  ├─ Persistence/                   # IUnitOfWork, query-сервисы
 │  │  │  └─ BackgroundJobs/                # IModerationBackgroundTasks
 │  │  ├─ UseCases/                         # Статические классы *UseCase + команды record
+│  │  │  ├─ Assistant/                     # AskAssistantUseCase (безопасный Q&A, код, история)
 │  │  │  ├─ Guilds/                        # SetupGuild, UpdateGuildSettings
-│  │  │  ├─ Knowledge/                     # IndexDocument, ReindexGuild, AskKnowledge
-│  │  │  ├─ Moderation/                    # IngestMessage, RunHourlyModeration, BanMember, RevertBan, DismissCase
-│  │  │  ├─ Digests/                       # PublishHourlyDigest
+│  │  │  ├─ Knowledge/                     # IndexDocument, ManageKnowledge, ReindexGuild, AskKnowledge
+│  │  │  ├─ Moderation/                    # IngestMessage, RunHourlyModeration, Ban/Kick/Timeout/Dismiss/Revert, ChannelAdmin
+│  │  │  ├─ Music/                         # MusicUseCase, MusicQuerySanitizer (SSRF-фильтр, эквалайзер, радио)
+│  │  │  ├─ News/                          # PublishNews, SetupNewsChannel
 │  │  │  └─ Structure/                     # AnalyzeGuildStructure, ApproveProposal, RejectProposal
 │  │  ├─ EventHandlers/                    # Обработчики IDomainEvent (запись прецедентов в RAG, уведомления)
 │  │  └─ DependencyInjection.cs            # AddApplication()
 │  │
 │  ├─ Infrastructure/                      # Адаптеры внешних систем
-│  │  ├─ Ai/Gemini/                        # GeminiModerationAi, GeminiStructureAdvisorAi, GeminiEmbeddingService
+│  │  ├─ Ai/Gemini/                        # GeminiModerationAi, GeminiAssistantAi, GeminiStructureAdvisorAi, GeminiNewsAi, GeminiEmbeddingService
+│  │  ├─ Audio/                            # LavalinkMusicPlayerService, NetCordLavalinkClientWrapper, ResilientAudioStartup, VoiceInactivityHostedService
 │  │  ├─ Discord/                          # NetCordGuildGateway, DiscordNotifier
 │  │  ├─ Knowledge/                        # PgVectorKnowledgeIndex, MarkdownChunker
 │  │  ├─ Persistence/                      # DatabaseContext, UnitOfWork, DatabaseMigration, репозитории и EF-конфигурации

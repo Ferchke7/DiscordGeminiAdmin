@@ -14,7 +14,7 @@ internal static class EmbedTheme
     public const int Purple = 0x9B59B6;
     public const int Cyan = 0x00CEC9;
 
-    public const string FooterText = "🤖 Gemini AI Moderator & Organizer • Clean Architecture";
+    public const string FooterText = "🤖 Code-Guru • Gemini AI & Lavalink v4.3";
 
     public static InteractionMessageProperties Card(
         string title,
@@ -24,13 +24,23 @@ internal static class EmbedTheme
         IEnumerable<IMessageComponentProperties>? components = null,
         bool ephemeral = false)
     {
+        var safeFields = fields?
+            .Take(25)
+            .Select(f => new EmbedFieldProperties
+            {
+                Name = Truncate(string.IsNullOrWhiteSpace(f.Name) ? "•" : f.Name, 250),
+                Value = Truncate(string.IsNullOrWhiteSpace(f.Value) ? "—" : f.Value, 1020),
+                Inline = f.Inline
+            })
+            .ToArray();
+
         var embed = new EmbedProperties
         {
-            Title = title,
-            Description = description,
+            Title = Truncate(title, 250),
+            Description = Truncate(description, 3950),
             Color = new Color(color),
             Timestamp = DateTimeOffset.UtcNow,
-            Fields = fields?.ToArray(),
+            Fields = safeFields,
             Footer = new EmbedFooterProperties { Text = FooterText }
         };
 
@@ -38,6 +48,7 @@ internal static class EmbedTheme
         {
             Embeds = [embed],
             Components = components?.ToArray(),
+            AllowedMentions = AllowedMentionsProperties.None,
             Flags = ephemeral ? MessageFlags.Ephemeral : default
         };
     }
@@ -49,12 +60,18 @@ internal static class EmbedTheme
         bool ephemeral = false) =>
         Card($"✅ {title}", description, Success, fields, ephemeral: ephemeral);
 
-    public static InteractionMessageProperties ErrorCard(ResultBase result, string title = "Ошибка выполнения")
+    public static InteractionMessageProperties ErrorCard(
+        ResultBase result,
+        string title = "Ошибка выполнения",
+        bool ephemeral = true)
     {
         var reasons = result.Errors
             .Select(e =>
             {
-                var code = e.Metadata.TryGetValue("Code", out var c) && c is not null ? $" (`{c}`)" : string.Empty;
+                object? c = null;
+                var hasCode = (e.Metadata.TryGetValue("ErrorCode", out c) || e.Metadata.TryGetValue("Code", out c))
+                              && c is not null;
+                var code = hasCode ? $" (`{c}`)" : string.Empty;
                 return $"• {e.Message}{code}";
             })
             .ToArray();
@@ -71,49 +88,63 @@ internal static class EmbedTheme
                 new EmbedFieldProperties
                 {
                     Name = "💡 Что проверить",
-                    Value = "Убедитесь, что сервер настроен (`/mod setup` или `/mod-config set-theme`), а роль бота находится выше ролей участников.",
+                    Value = "Убедитесь, что сервер настроен (`/setup` или `/mod-setup`), а роль бота находится выше целевых ролей.",
                     Inline = false
                 }
             ],
-            ephemeral: false);
+            ephemeral: ephemeral);
     }
 
-    public static InteractionMessageProperties ErrorCard(string message, string title = "Ошибка выполнения") =>
-        Card($"❌ {title}", $"**Причина:** {message}", Danger, ephemeral: false);
+    public static InteractionMessageProperties ErrorCard(
+        string message,
+        string title = "Ошибка выполнения",
+        bool ephemeral = true) =>
+        Card($"❌ {title}", $"**Причина:** {message}", Danger, ephemeral: ephemeral);
 
-    public static InteractionMessageProperties ExceptionCard(Exception ex, string title = "Сбой при выполнении команды")
+    public static InteractionMessageProperties ExceptionCard(
+        Exception ex,
+        string title = "Сбой при выполнении команды",
+        bool ephemeral = true)
     {
         var root = ex.InnerException ?? ex;
         var hint = root switch
         {
             RestException { StatusCode: System.Net.HttpStatusCode.Forbidden } =>
-                "У бота недостаточно прав в Discord (403 Forbidden). Поднимите роль `CodeGuru` выше в настройках сервера («Роли») и выдайте право «Администратор».",
-            RestException { StatusCode: System.Net.HttpStatusCode.BadRequest } restEx =>
-                $"Discord отклонил запрос (400 Bad Request): `{restEx.Message}`",
+                "У бота недостаточно прав в Discord (403 Forbidden). Поднимите роль бота выше в настройках сервера («Роли») и проверьте выданные права.",
+            RestException { StatusCode: System.Net.HttpStatusCode.BadRequest } =>
+                "Discord отклонил запрос (400 Bad Request). Проверьте корректность параметров команды.",
             _ when root.Message.Contains("429", StringComparison.OrdinalIgnoreCase) || root.Message.Contains("quota", StringComparison.OrdinalIgnoreCase) =>
-                "Превышен лимит запросов к Gemini API (Rate Limit / Quota). Подождите 1 минуту и повторите попытку.",
+                "Превышен лимит запросов к ИИ API (Rate Limit / Quota). Подождите немного и повторите попытку.",
             _ when root.Message.Contains("API_KEY", StringComparison.OrdinalIgnoreCase) || root.Message.Contains("API key", StringComparison.OrdinalIgnoreCase) =>
-                "Некорректный или заблокированный `GEMINI_API_KEY` в настройках окружения.",
-            _ => "Подробности записаны в системный журнал контейнера `dga-bot`."
+                "Некорректный или отсутствующий ключ ИИ API в настройках окружения сервера.",
+            _ => "Подробности записаны в системный журнал сервера."
         };
-
-        var msg = root.Message.Length > 500 ? root.Message[..500] + "..." : root.Message;
 
         return Card(
             $"❌ {title}",
-            $"**Из-за чего произошла ошибка:**\n```{msg}```",
+            hint,
             Danger,
             [
-                new EmbedFieldProperties { Name = "⚙️ Тип исключения", Value = $"`{root.GetType().Name}`", Inline = true },
-                new EmbedFieldProperties { Name = "🛠️ Как исправить", Value = hint, Inline = false }
+                new EmbedFieldProperties { Name = "⚙️ Код сбоя", Value = $"`{root.GetType().Name}`", Inline = true }
             ],
-            ephemeral: false);
+            ephemeral: ephemeral);
     }
 
     public static MessageProperties ToChannelMessage(InteractionMessageProperties card) =>
         new()
         {
             Embeds = card.Embeds,
-            Components = card.Components
+            Components = card.Components,
+            AllowedMentions = AllowedMentionsProperties.None
         };
+
+    public static string Truncate(string? value, int maxLength)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        return value.Length <= maxLength
+            ? value
+            : value[..(maxLength - 3)] + "...";
+    }
 }

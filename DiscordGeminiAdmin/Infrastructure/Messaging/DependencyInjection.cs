@@ -1,4 +1,5 @@
 using DiscordGeminiAdmin.SharedKernel;
+using Npgsql;
 using Wolverine;
 using Wolverine.EntityFrameworkCore;
 using Wolverine.ErrorHandling;
@@ -23,11 +24,10 @@ public static class DependencyInjection
                 });
                 opts.PersistMessagesWithPostgresql(configuration.GetConnectionString("DefaultConnection")!);
                 opts.UseEntityFrameworkCoreTransactions();
-                opts.OnException<Exception>()
+                opts.OnException<NpgsqlException>(ex => ex.IsTransient)
                     .RetryWithCooldown(
-                        TimeSpan.FromSeconds(1),
-                        TimeSpan.FromSeconds(5),
-                        TimeSpan.FromSeconds(15));
+                        TimeSpan.FromMilliseconds(500),
+                        TimeSpan.FromSeconds(2));
                 opts.PublishDomainEventsFromEntityFrameworkCore<AggregationRoot<Guid>>(x => x.DomainEvents);
             });
         }

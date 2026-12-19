@@ -48,6 +48,20 @@ public interface IModerationAi
         CancellationToken ct);
 }
 
+public sealed record AssistantQueryContext(
+    string ServerTheme,
+    string Prompt,
+    IReadOnlyList<KnowledgeHitDto>? KnowledgeChunks = null,
+    IReadOnlyList<string>? RecentChannelMessages = null);
+
+/// <summary>Порт безопасного ИИ-ассистента (вопросы, написание кода, поиск по истории чата) без прав изменения структуры сервера.</summary>
+public interface IAssistantAi
+{
+    Task<Result<string>> AskAsync(
+        AssistantQueryContext context,
+        CancellationToken ct);
+}
+
 public sealed record GuildStructureContext(
     GuildId GuildId,
     string ServerTheme,

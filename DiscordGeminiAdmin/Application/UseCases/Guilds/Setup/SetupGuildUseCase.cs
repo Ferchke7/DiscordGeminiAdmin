@@ -29,14 +29,16 @@ public static class SetupGuildUseCase
         SetupGuild command,
         IUnitOfWork unitOfWork,
         IGuildProfileRepository guilds,
+        ModerationPolicy defaultPolicy,
         DateTime now,
         CancellationToken cancellationToken)
     {
-        if (!ServerTheme.TryFrom(command.Theme, out var theme))
+        var trimmed = command.Theme.Length > 500 ? command.Theme[..500] : command.Theme;
+        if (!ServerTheme.TryFrom(trimmed, out var theme))
             return Result.Fail(GuildErrors.InvalidSettings("Тематика сервера обязательна и не длиннее 500 символов"));
 
         var existing = await guilds.GetByGuildIdAsync(command.GuildId, cancellationToken);
-        var policy = (existing?.ModerationPolicy ?? ModerationPolicy.Default) with { DryRun = command.DryRun };
+        var policy = (existing?.ModerationPolicy ?? defaultPolicy) with { DryRun = command.DryRun };
 
         if (existing is null)
         {
@@ -58,6 +60,7 @@ public static class SetupGuildUseCase
         SetGuildTheme command,
         IUnitOfWork unitOfWork,
         IGuildProfileRepository guilds,
+        ModerationPolicy defaultPolicy,
         DateTime now,
         CancellationToken cancellationToken)
     {
@@ -67,7 +70,7 @@ public static class SetupGuildUseCase
 
         var existing = await guilds.GetByGuildIdAsync(command.GuildId, cancellationToken);
         var modChannelId = existing?.ModChannelId ?? command.FallbackModChannelId;
-        var basePolicy = existing?.ModerationPolicy ?? ModerationPolicy.Default;
+        var basePolicy = existing?.ModerationPolicy ?? defaultPolicy;
         var policy = command.DryRun is { } dr ? basePolicy with { DryRun = dr } : basePolicy;
 
         if (existing is null)
@@ -90,12 +93,13 @@ public static class SetupGuildUseCase
         SetGuildChannels command,
         IUnitOfWork unitOfWork,
         IGuildProfileRepository guilds,
+        ModerationPolicy defaultPolicy,
         DateTime now,
         CancellationToken cancellationToken)
     {
         var existing = await guilds.GetByGuildIdAsync(command.GuildId, cancellationToken);
         var theme = existing?.Theme ?? ServerTheme.From("Discord-сообщество");
-        var policy = existing?.ModerationPolicy ?? ModerationPolicy.Default;
+        var policy = existing?.ModerationPolicy ?? defaultPolicy;
 
         if (existing is null)
         {

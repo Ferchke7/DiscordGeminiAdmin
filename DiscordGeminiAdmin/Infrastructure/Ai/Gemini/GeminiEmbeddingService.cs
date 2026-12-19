@@ -32,13 +32,19 @@ internal sealed class GeminiEmbeddingService(
                 {
                     OutputDimensionality = settings.EmbeddingDimensions,
                     TaskType = taskType
-                });
+                },
+                cancellationToken: ct);
 
             var rawValues = response.Embeddings?.FirstOrDefault()?.Values;
             if (rawValues is null || rawValues.Count == 0)
                 return Result.Fail("Gemini вернул пустой вектор эмбеддинга");
 
-            return Result.Ok(rawValues.Select(v => (float)v).ToArray());
+            var array = rawValues.Select(v => (float)v).ToArray();
+            return Result.Ok(GeminiModelConfigHelper.NormalizeL2(array));
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

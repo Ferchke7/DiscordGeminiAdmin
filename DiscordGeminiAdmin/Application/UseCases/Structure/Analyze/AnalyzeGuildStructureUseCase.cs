@@ -32,6 +32,7 @@ public static class AnalyzeGuildStructureUseCase
         IKnowledgeIndex knowledgeIndex,
         IStructureAdvisorAi advisorAi,
         IDiscordNotifier notifier,
+        ModerationPolicy defaultPolicy,
         DateTime now,
         CancellationToken cancellationToken)
     {
@@ -39,38 +40,13 @@ public static class AnalyzeGuildStructureUseCase
         if (profile is null && command.FallbackChannelId is null)
             return Result.Fail(GuildErrors.NotConfigured());
 
-        if (!string.IsNullOrWhiteSpace(command.NewTheme) && command.FallbackChannelId is { } fbChannel)
-        {
-            var trimmedTheme = command.NewTheme.Length > 500 ? command.NewTheme[..500] : command.NewTheme;
-            if (ServerTheme.TryFrom(trimmedTheme, out var parsedTheme))
-            {
-                if (profile is null)
-                {
-                    profile = GuildProfile.Create(command.GuildId, parsedTheme, fbChannel, ModerationPolicy.Default, now);
-                    guilds.Add(profile);
-                }
-                else
-                {
-                    profile.UpdateConfiguration(parsedTheme, profile.ModChannelId, profile.ModerationPolicy, now);
-                }
-            }
-        }
-
-        var theme = !string.IsNullOrWhiteSpace(command.NewTheme)
-            ? command.NewTheme
-            : profile?.Theme.Value ?? command.Goal ?? "Современное IT и Discord-сообщество";
-        var targetChannelId = profile?.ModChannelId ?? command.FallbackChannelId!.Value;
-
-        if (command.ResetExisting)
-        {
-            var resetResult = await gateway.ResetGuildStructureAsync(command.GuildId, command.FallbackChannelId, cancellationToken);
-            if (resetResult.IsFailed)
-                return resetResult.ToResult<StructureProposal>();
-        }
-
         var structureSnapshot = await gateway.GetGuildStructureAsync(command.GuildId, cancellationToken);
         if (structureSnapshot.IsFailed)
             return structureSnapshot.ToResult();
+
+        var theme = !string.IsNullOrWhiteSpace(command.NewTheme)
+            ? command.NewTheme.Trim()
+            : profile?.Theme.Value ?? command.Goal ?? "Современное IT и Discord-сообщество";
 
         var effectiveSnapshot = command.ResetExisting
             ? new GuildStructureSnapshot(command.GuildId, structureSnapshot.Value.GuildName, [], [], [])
@@ -87,6 +63,7 @@ public static class AnalyzeGuildStructureUseCase
                 recentHistory = historyRes.Value;
         }
 
+        // ВАЖНО: сначала генерируем и валидируем план у Gemini, и ТОЛЬКО ПОСЛЕ успеха удаляем старую структуру!
         var adviceResult = await advisorAi.ProposeStructureAsync(
             new GuildStructureContext(
                 command.GuildId,
@@ -99,19 +76,8 @@ public static class AnalyzeGuildStructureUseCase
         if (adviceResult.IsFailed)
             return adviceResult.ToResult();
 
-        // Если ИИ ответил на вопрос, написал код или нашёл информацию в истории чата (без изменения каналов),
-        // возвращаем ответ в виде информационного объекта без создания пустого плана структуры в БД.
-        if (command.ApplyImmediately && adviceResult.Value.Changes.Count == 0)
-        {
-            await unitOfWork.SaveAsync(cancellationToken);
-            return Result.Ok(new StructureProposal(Guid.CreateVersion7())
-            {
-                GuildId = command.GuildId,
-                Summary = adviceResult.Value.Summary.Trim(),
-                Changes = [],
-                CreatedAt = now
-            });
-        }
+        if (command.ResetExisting && adviceResult.Value.Changes.Count == 0)
+            return Result.Fail(StructureErrors.EmptyProposal);
 
         var proposalResult = StructureProposal.Create(
             command.GuildId,
@@ -121,6 +87,49 @@ public static class AnalyzeGuildStructureUseCase
         if (proposalResult.IsFailed)
             return proposalResult;
 
+        if (command.ResetExisting)
+        {
+            var resetResult = await gateway.ResetGuildStructureAsync(command.GuildId, command.FallbackChannelId, cancellationToken);
+            if (resetResult.IsFailed)
+                return resetResult.ToResult<StructureProposal>();
+        }
+
+        // Настраиваем или обновляем профиль гильдии с выделенным закрытым каналом модерации
+        if (!string.IsNullOrWhiteSpace(command.NewTheme) || command.ResetExisting)
+        {
+            var rawTheme = !string.IsNullOrWhiteSpace(command.NewTheme)
+                ? command.NewTheme.Trim()
+                : profile?.Theme.Value ?? "Современное IT и Discord-сообщество";
+            var trimmedTheme = rawTheme.Length > 500 ? rawTheme[..500] : rawTheme;
+
+            if (ServerTheme.TryFrom(trimmedTheme, out var parsedTheme))
+            {
+                ChannelId modChannel;
+                if (profile is not null && !command.ResetExisting)
+                {
+                    modChannel = profile.ModChannelId;
+                }
+                else
+                {
+                    var ensuredMod = await gateway.EnsureModChannelAsync(command.GuildId, cancellationToken);
+                    modChannel = ensuredMod.IsSuccess
+                        ? ensuredMod.Value
+                        : command.FallbackChannelId ?? profile?.ModChannelId ?? ChannelId.From(1);
+                }
+
+                if (profile is null)
+                {
+                    profile = GuildProfile.Create(command.GuildId, parsedTheme, modChannel, defaultPolicy, now);
+                    guilds.Add(profile);
+                }
+                else
+                {
+                    profile.UpdateConfiguration(parsedTheme, modChannel, profile.ModerationPolicy, now);
+                }
+            }
+        }
+
+        var targetChannelId = profile?.ModChannelId ?? command.FallbackChannelId!.Value;
         var proposal = proposalResult.Value;
         proposals.Add(proposal);
 

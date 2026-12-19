@@ -3,11 +3,12 @@ using DiscordGeminiAdmin.Application.Dependencies.Persistence;
 using DiscordGeminiAdmin.Domain.Guilds.Repositories;
 using DiscordGeminiAdmin.Domain.Moderation;
 using DiscordGeminiAdmin.Domain.Moderation.Repositories;
+using DiscordGeminiAdmin.SharedKernel;
 using FluentResults;
 
 namespace DiscordGeminiAdmin.Application.UseCases.Moderation.Ban;
 
-public sealed record BanMember(Guid CaseId, BanSource Source);
+public sealed record BanMember(Guid CaseId, BanSource Source, GuildId? ExpectedGuildId = null);
 
 public static class BanMemberUseCase
 {
@@ -24,6 +25,13 @@ public static class BanMemberUseCase
         var moderationCase = await cases.GetByIdAsync(command.CaseId, cancellationToken);
         if (moderationCase is null)
             return Result.Fail(ModerationErrors.CaseNotFound());
+
+        if (command.ExpectedGuildId.HasValue && moderationCase.GuildId != command.ExpectedGuildId.Value)
+            return Result.Fail(ModerationErrors.CaseNotFound());
+
+        var canBan = moderationCase.EnsureCanBan();
+        if (canBan.IsFailed)
+            return canBan;
 
         if (command.Source == BanSource.Auto)
         {
@@ -43,14 +51,14 @@ public static class BanMemberUseCase
                 return verdict;
         }
 
-        var banned = moderationCase.Ban(command.Source, now);
-        if (banned.IsFailed)
-            return banned;
-
         var discordResult = await gateway.BanAsync(
             moderationCase.GuildId, moderationCase.MemberId, moderationCase.Assessment.Reason.Value, cancellationToken);
         if (discordResult.IsFailed)
             return discordResult;
+
+        var banned = moderationCase.Ban(command.Source, now);
+        if (banned.IsFailed)
+            return banned;
 
         await unitOfWork.SaveAsync(cancellationToken);
         return Result.Ok();

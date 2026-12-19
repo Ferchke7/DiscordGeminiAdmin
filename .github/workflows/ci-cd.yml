@@ -121,25 +121,30 @@ jobs:
           IMAGE_TAG: ${{ needs.docker.outputs.sha_tag }}
           DOTNET_ENVIRONMENT: ${{ vars.DOTNET_ENVIRONMENT || 'Production' }}
           POSTGRES_USER: ${{ vars.POSTGRES_USER || 'dga' }}
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD || 'dga' }}
           POSTGRES_DB: ${{ vars.POSTGRES_DB || 'discord_gemini_admin' }}
           POSTGRES_PORT: ${{ vars.POSTGRES_PORT || '5444' }}
           DISCORD_TOKEN: ${{ secrets.DISCORD_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODERATION_MODEL: ${{ vars.GEMINI_MODERATION_MODEL || 'gemini-3.8-flash' }}
           GEMINI_STRUCTURE_MODEL: ${{ vars.GEMINI_STRUCTURE_MODEL || 'gemini-3.8-flash' }}
+          GEMINI_NEWS_MODEL: ${{ vars.GEMINI_NEWS_MODEL || 'gemini-3.8-flash' }}
           GEMINI_EMBEDDING_MODEL: ${{ vars.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001' }}
           GEMINI_EMBEDDING_DIMENSIONS: ${{ vars.GEMINI_EMBEDDING_DIMENSIONS || '768' }}
           AUTOBAN_ENABLED: ${{ vars.AUTOBAN_ENABLED || 'true' }}
           AUTOBAN_DRY_RUN: ${{ vars.AUTOBAN_DRY_RUN || 'true' }}
           AUTOBAN_MIN_CONFIDENCE: ${{ vars.AUTOBAN_MIN_CONFIDENCE || '0.95' }}
-          AUTOBAN_MIN_EVIDENCE: ${{ vars.AUTOBAN_MIN_EVIDENCE || '2' }}
+          AUTOBAN_MIN_EVIDENCE: ${{ vars.AUTOBAN_MIN_EVIDENCE || '3' }}
           AUTOBAN_MAX_PER_HOUR: ${{ vars.AUTOBAN_MAX_PER_HOUR || '3' }}
           DIGEST_CRON: ${{ vars.DIGEST_CRON || '0 * * * *' }}
           RETENTION_HOURS: ${{ vars.RETENTION_HOURS || '48' }}
           LAVALINK_PASSWORD: ${{ secrets.LAVALINK_PASSWORD || 'youshallnotpass' }}
           YANDEX_MUSIC_TOKEN: ${{ secrets.YANDEX_MUSIC_TOKEN || vars.YANDEX_MUSIC_TOKEN || '' }}
         run: |
+          YANDEX_ENABLED="false"
+          if [ -n "${YANDEX_MUSIC_TOKEN}" ] && [ "${YANDEX_MUSIC_TOKEN}" != "placeholder_token" ]; then
+            YANDEX_ENABLED="true"
+          fi
           install -m 600 /dev/null deploy.env
           {
             printf 'IMAGE_NAME=%s\n' "${IMAGE_NAME}"
@@ -154,6 +159,7 @@ jobs:
             printf 'Gemini__ApiKey=%s\n' "${GEMINI_API_KEY}"
             printf 'Gemini__Models__Moderation=%s\n' "${GEMINI_MODERATION_MODEL}"
             printf 'Gemini__Models__Structure=%s\n' "${GEMINI_STRUCTURE_MODEL}"
+            printf 'Gemini__Models__News=%s\n' "${GEMINI_NEWS_MODEL}"
             printf 'Gemini__Models__Embedding=%s\n' "${GEMINI_EMBEDDING_MODEL}"
             printf 'Gemini__EmbeddingDimensions=%s\n' "${GEMINI_EMBEDDING_DIMENSIONS}"
             printf 'AutoBan__Enabled=%s\n' "${AUTOBAN_ENABLED}"
@@ -164,6 +170,7 @@ jobs:
             printf 'Digest__Cron=%s\n' "${DIGEST_CRON}"
             printf 'Retention__MessageBufferHours=%s\n' "${RETENTION_HOURS}"
             printf 'LAVALINK_PASSWORD=%s\n' "${LAVALINK_PASSWORD}"
+            printf 'YANDEX_MUSIC_ENABLED=%s\n' "${YANDEX_ENABLED}"
             printf 'YANDEX_MUSIC_TOKEN=%s\n' "${YANDEX_MUSIC_TOKEN}"
             printf 'Lavalink__BaseAddress=http://dga-lavalink:2333\n'
             printf 'Lavalink__WebSocketAddress=ws://dga-lavalink:2333/v4/websocket\n'
@@ -180,13 +187,13 @@ jobs:
           GHCR_USER: ${{ secrets.GHCR_USER || github.actor }}
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
-          ssh -i ~/.ssh/id_dga_deploy -p "${VPS_PORT}" "${VPS_USER}@${VPS_HOST}" "mkdir -p ${DEPLOY_PATH}/lavalink"
+          ssh -i ~/.ssh/id_dga_deploy -p "${VPS_PORT}" "${VPS_USER}@${VPS_HOST}" "mkdir -p -- '${DEPLOY_PATH}/lavalink'"
           scp -i ~/.ssh/id_dga_deploy -P "${VPS_PORT}" -r docker-compose.yml deploy.env lavalink "${VPS_USER}@${VPS_HOST}:${DEPLOY_PATH}/"
-          ssh -i ~/.ssh/id_dga_deploy -p "${VPS_PORT}" "${VPS_USER}@${VPS_HOST}" \
-            "cd ${DEPLOY_PATH} && \
+          printf '%s' "${GHCR_TOKEN}" | ssh -i ~/.ssh/id_dga_deploy -p "${VPS_PORT}" "${VPS_USER}@${VPS_HOST}" \
+            "docker login ghcr.io -u '${GHCR_USER}' --password-stdin && \
+            cd -- '${DEPLOY_PATH}' && \
             mv deploy.env .env && \
             chmod 600 .env && \
-            printf '%s' '${GHCR_TOKEN}' | docker login ghcr.io -u '${GHCR_USER}' --password-stdin && \
             docker compose pull dga-db dga-bot dga-lavalink && \
             docker compose up -d --remove-orphans && \
             sleep 5 && \

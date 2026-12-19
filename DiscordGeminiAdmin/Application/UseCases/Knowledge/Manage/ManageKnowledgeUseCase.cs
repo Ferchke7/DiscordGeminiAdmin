@@ -10,27 +10,30 @@ namespace DiscordGeminiAdmin.Application.UseCases.Knowledge.Manage;
 public sealed record ListKnowledgeDocuments(GuildId GuildId);
 public sealed record DeleteKnowledgeDocument(GuildId GuildId, string RuleCode);
 
-public sealed class ManageKnowledgeUseCase(
-    IKnowledgeDocumentRepository documents,
-    IKnowledgeIndex knowledgeIndex,
-    IUnitOfWork unitOfWork)
+public static class ManageKnowledgeUseCase
 {
-    public async Task<Result<IReadOnlyList<KnowledgeDocument>>> Handle(
+    public static async ValueTask<Result<IReadOnlyList<KnowledgeDocument>>> Handle(
         ListKnowledgeDocuments query,
+        IKnowledgeDocumentRepository documents,
         CancellationToken ct)
     {
         var items = await documents.GetAllByGuildAsync(query.GuildId, ct);
         return Result.Ok(items);
     }
 
-    public async Task<Result> Handle(DeleteKnowledgeDocument command, CancellationToken ct)
+    public static async ValueTask<Result> Handle(
+        DeleteKnowledgeDocument command,
+        IKnowledgeDocumentRepository documents,
+        IKnowledgeIndex knowledgeIndex,
+        IUnitOfWork unitOfWork,
+        CancellationToken ct)
     {
         if (!RuleCode.TryFrom(command.RuleCode.Trim(), out var ruleCode))
             return Result.Fail(KnowledgeErrors.EmptyDocument);
 
         var existing = await documents.GetByRuleCodeAsync(command.GuildId, ruleCode, ct);
         if (existing is null)
-            return Result.Fail($"Документ с кодом `{command.RuleCode}` не найден в базе знаний сервера.");
+            return Result.Fail(KnowledgeErrors.DocumentNotFound());
 
         await knowledgeIndex.ReplaceDocumentChunksAsync(existing.Id, command.GuildId, [], ct);
         documents.Remove(existing);

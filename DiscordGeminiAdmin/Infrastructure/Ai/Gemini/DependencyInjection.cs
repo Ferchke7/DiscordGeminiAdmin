@@ -21,6 +21,7 @@ public static class DependencyInjection
             });
             services.AddScoped<IEmbeddingService, GeminiEmbeddingService>();
             services.AddScoped<IModerationAi, GeminiModerationAi>();
+            services.AddScoped<IAssistantAi, GeminiAssistantAi>();
             services.AddScoped<IStructureAdvisorAi, GeminiStructureAdvisorAi>();
             services.AddScoped<INewsGeneratorAi, GeminiNewsAi>();
             return services;

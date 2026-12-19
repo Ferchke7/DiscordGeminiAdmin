@@ -6,7 +6,7 @@ lavalink:
   plugins:
     - dependency: "dev.lavalink.youtube:youtube-plugin:1.18.2"
       repository: "https://maven.lavalink.dev/releases"
-    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.4.1"
+    - dependency: "com.github.topi314.lavasrc:lavasrc-plugin:4.8.3"
       repository: "https://maven.lavalink.dev/releases"
   server:
     password: "${LAVALINK_PASSWORD:youshallnotpass}"
@@ -16,8 +16,19 @@ lavalink:
       soundcloud: true
       twitch: true
       vimeo: true
-      http: true
+      http: false
       local: false
+    filters:
+      volume: true
+      equalizer: true
+      karaoke: true
+      timescale: true
+      tremolo: true
+      vibrato: true
+      distortion: true
+      rotation: true
+      channelMix: true
+      lowPass: true
     bufferDurationMs: 400
     frameBufferDurationMs: 5000
     opusEncodingQuality: 10
@@ -37,22 +48,21 @@ plugins:
     allowDirectPlaylistIds: true
     clients:
       - MUSIC
-      - ANDROID_MUSIC
-      - IOS
-      - MWEB
+      - ANDROID_VR
       - TVHTML5_SIMPLY
-      - WEBEMBEDDED
       - WEB
+      - WEBEMBEDDED
   lavasrc:
     providers:
       - "ytmsearch:\"%ISRC%\""
       - "ytmsearch:%QUERY%"
+      - "scsearch:%QUERY%"
     sources:
       spotify: false
       applemusic: false
       deezer: false
-      yandexmusic: true
+      yandexmusic: ${YANDEX_MUSIC_ENABLED:false}
     yandexmusic:
-      accessToken: "${YANDEX_MUSIC_TOKEN:placeholder_token}"
+      accessToken: "${YANDEX_MUSIC_TOKEN:}"
       playlistPageSize: 100
       maxPageCount: 10

@@ -9,8 +9,9 @@ var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddSerilog((_, logger) => logger.ReadFrom.Configuration(builder.Configuration));
 
 builder.Services.AddApplication();
-builder.Services.AddInfrastructure(builder.Configuration);
+// Важно: сначала регистрируем Discord Gateway, чтобы GatewayClient стартовал до фоновых аудио/джоб-сервисов.
 builder.Services.AddDiscord();
+builder.Services.AddInfrastructure(builder.Configuration);
 
 var host = builder.Build();
 

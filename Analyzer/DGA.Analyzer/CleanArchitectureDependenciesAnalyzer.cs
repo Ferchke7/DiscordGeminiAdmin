@@ -1,4 +1,5 @@
 ﻿using System.Collections.Immutable;
+using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -38,7 +39,19 @@ public class CleanArchitectureDependenciesAnalyzer : DiagnosticAnalyzer
             return;
         
 
-        var sourceNamespace = context.ContainingSymbol?.ContainingNamespace?.ToDisplayString();
+        var containingNs = context.ContainingSymbol?.ContainingNamespace;
+        string? sourceNamespace;
+        if (containingNs is { IsGlobalNamespace: false })
+        {
+            sourceNamespace = containingNs.ToDisplayString();
+        }
+        else
+        {
+            var root = context.Node.SyntaxTree.GetCompilationUnitRoot(context.CancellationToken);
+            var fileScopedNs = root.Members.OfType<FileScopedNamespaceDeclarationSyntax>().FirstOrDefault();
+            sourceNamespace = fileScopedNs?.Name.ToString();
+        }
+
         var targetNamespace = symbol is INamespaceSymbol ns ? ns.ToDisplayString() : symbol.ContainingNamespace?.ToDisplayString();
         var options = context.Options.AnalyzerConfigOptionsProvider.GetOptions(context.Node.SyntaxTree);
 
